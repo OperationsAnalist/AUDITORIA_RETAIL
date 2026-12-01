@@ -82,7 +82,7 @@ let loteActual = null;
   // 2. MOSTRAR FILAS INICIALES
   conteoBody.innerHTML = "";
   agregarFilas(50);
-  enfocarPrimerEAN();
+  enfocarSiguienteEANVacio();
 
   await cargarConteoExistente();
 
@@ -215,12 +215,14 @@ async function cargarConteoExistente() {
       agregarFilas(50);
     }
 
-    ocultarLoading();
-    enfocarPrimerEAN();
+   ocultarLoading();
+    enfocarSiguienteEANVacio();
 
     if (nubeOk) {
       guardarRespaldoLocal();
       sincronizarPendientes();
+    } else {
+      actualizarIndicador("Offline (Respaldo local activo)", "#dc2626", "#fee2e2");
     }
   }
 
@@ -465,6 +467,28 @@ async function cargarConteoExistente() {
       return;
     }
 
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const filaActual = celda.parentElement;
+      const filas = Array.from(conteoBody.children);
+      const idx = filas.indexOf(filaActual);
+      const campo = celda.dataset.field;
+
+      if (event.key === "ArrowDown") {
+        let filaDestino = filas[idx + 1];
+        if (!filaDestino) {
+          agregarFilas(50);
+          filaDestino = conteoBody.children[idx + 1];
+        }
+        const celdaDestino = filaDestino?.querySelector(`[data-field="${campo}"]`);
+        if (celdaDestino) celdaDestino.focus();
+      } else if (event.key === "ArrowUp" && idx > 0) {
+        const celdaDestino = filas[idx - 1]?.querySelector(`[data-field="${campo}"]`);
+        if (celdaDestino) celdaDestino.focus();
+      }
+      return;
+    }
+
     if (event.key === "Enter") {
       event.preventDefault();
       if (celda.dataset.field === "ean" || celda.dataset.field === "cantidad") {
@@ -602,9 +626,15 @@ async function cargarConteoExistente() {
     selection.removeAllRanges();
     selection.addRange(range);
   }
-  function enfocarPrimerEAN() {
-    const primeraCeldaEAN = conteoBody.querySelector('[data-field="ean"]');
-    if (primeraCeldaEAN) setTimeout(() => { primeraCeldaEAN.focus(); seleccionarTexto(primeraCeldaEAN); }, 150);
+  function enfocarSiguienteEANVacio() {
+    const celdasEAN = Array.from(conteoBody.querySelectorAll('[data-field="ean"]'));
+    const celdaVacia = celdasEAN.find((td) => limpiarTexto(td.textContent) === "") || celdasEAN[0];
+    if (celdaVacia) {
+      setTimeout(() => {
+        celdaVacia.focus();
+        celdaVacia.scrollIntoView({ block: "center", behavior: "smooth" });
+      }, 150);
+    }
   }
   function bloquearBotones(bloquear) {
     btnAgregar50Filas.disabled = bloquear;
@@ -1028,6 +1058,20 @@ async function cargarConteoExistente() {
       }
     }
   }
+
+  // Proteger cierre de pestaña si hay registros subiendo, pendientes offline o filas en alerta roja
+  window.addEventListener("beforeunload", (e) => {
+    guardarRespaldoLocal();
+    const hayPendientes =
+      guardadosActivos > 0 ||
+      sincronizandoLote ||
+      conteoBody.querySelector("tr.fila-pendiente, tr.fila-error-ean") !== null;
+
+    if (hayPendientes) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 
   // Re-sincronizar automáticamente si vuelve el Wi-Fi o se desbloquea la tablet
   window.addEventListener("online", sincronizarPendientes);
