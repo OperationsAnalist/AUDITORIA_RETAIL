@@ -417,37 +417,61 @@ const estiloRojo = "background-color: #fecaca; color: #b91c1c; font-weight: 900;
   // --- GUARDAR CAMBIOS QUERY ---
   btnGuardarQuery.addEventListener("click", async () => {
     const filasModificadas = Array.from(bodyQuery.querySelectorAll(".row-modified"));
-    if(!filasModificadas.length) return mostrarModal("Sin cambios", "No hay modificaciones para guardar en Datos Query.", "error");
+    if (!filasModificadas.length) {
+      return mostrarModal("Sin cambios", "No hay modificaciones para guardar en Datos Query.", "error");
+    }
 
-    const confirmar = await mostrarConfirmacion("¿Guardar Query?", `Se actualizarán ${filasModificadas.length} filas en la base de datos.`);
+    const actualizaciones = [];
+    for (const tr of filasModificadas) {
+      const id = tr.dataset.id;
+      const sku = limpiarCeldaTexto(tr.querySelector('[data-field="sku"]')?.textContent);
+      const descripcion = limpiarCeldaTexto(tr.querySelector('[data-field="descripcion"]')?.textContent);
+      const um = limpiarCeldaTexto(tr.querySelector('[data-field="um"]')?.textContent);
+      const cantRaw = limpiarCeldaTexto(tr.querySelector('[data-field="cantidad"]')?.textContent);
+      const lpn = cliente.tipo_flujo === "PREDISTRIBUIDO"
+        ? limpiarCeldaTexto(tr.querySelector('[data-field="lpn"]')?.textContent)
+        : "";
+
+      if (cliente.tipo_flujo === "PREDISTRIBUIDO" && lpn === "") {
+        tr.style.display = "";
+        tr.querySelector('[data-field="lpn"]')?.focus();
+        return mostrarModal("LPN vacío en Query", "No puedes dejar el LPN vacío en una fila de Query.", "error");
+      }
+
+      if (sku === "") {
+        tr.style.display = "";
+        tr.querySelector('[data-field="sku"]')?.focus();
+        return mostrarModal("SKU vacío en Query", "No puedes dejar el SKU vacío en una fila de Query.", "error");
+      }
+
+      const cantParsed = parsearCantidadCelda(cantRaw);
+      if (!cantParsed.ok) {
+        tr.style.display = "";
+        tr.querySelector('[data-field="cantidad"]')?.focus();
+        return mostrarModal("Cantidad inválida en Query", `La cantidad "${cantRaw}" en el SKU ${sku} no es válida.`, "error");
+      }
+
+      const payload = { sku, descripcion, um, cantidad: cantParsed.value };
+      if (cliente.tipo_flujo === "PREDISTRIBUIDO") payload.columna_e = lpn;
+
+      actualizaciones.push({ tr, id, payload });
+    }
+
+    const confirmar = await mostrarConfirmacion("¿Guardar Query?", `Se actualizarán ${actualizaciones.length} filas en la base de datos.`);
     if (!confirmar) return;
 
     btnGuardarQuery.disabled = true;
     loadingOverlay.classList.remove("oculto");
 
     try {
-      for (const tr of filasModificadas) {
-        const id = tr.dataset.id;
-        const cantValor = tr.querySelector('[data-field="cantidad"]').textContent.trim();
-        
-        const payload = {
-          sku: tr.querySelector('[data-field="sku"]').textContent.trim(),
-          descripcion: tr.querySelector('[data-field="descripcion"]').textContent.trim(),
-          um: tr.querySelector('[data-field="um"]').textContent.trim(),
-          cantidad: cantValor === "" ? null : Number(cantValor) 
-        };
-
-        if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
-          payload.columna_e = tr.querySelector('[data-field="lpn"]').textContent.trim();
-        }
-
+      for (const { tr, id, payload } of actualizaciones) {
         await window.actualizarQueryItem(id, payload);
         tr.classList.remove("row-modified");
       }
-      
-      localStorage.removeItem(`reportePredi_${cliente.id}`); // Forza recalculo
+
+      localStorage.removeItem(`reportePredi_${cliente.id}`);
       mostrarModal("Éxito", "Cambios de QUERY guardados en Supabase.", "success");
-      await cargarDatos(); 
+      await cargarDatos();
     } catch (e) {
       mostrarModal("Error", "Error al guardar Query: " + e.message, "error");
     } finally {
