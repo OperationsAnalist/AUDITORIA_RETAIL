@@ -489,22 +489,49 @@ window.actualizarConteoItem = async function (id, payload) {
 };
 
 window.reiniciarCliente = async function (clientId) {
-  // Tablas a limpiar para dejar al cliente en cero
+  if (!clientId) {
+    throw new Error("ID de cliente inválido para reiniciar.");
+  }
+
+  // Tablas a limpiar en orden hijo -> padre únicamente para este cliente
   const tablas = ['reporte_items', 'query_items', 'query_uploads', 'conteo_items', 'conteo_lotes'];
-  
-  for (let tabla of tablas) {
+
+  for (const tabla of tablas) {
     const response = await fetch(`${SUPABASE_URL}/rest/v1/${tabla}?client_id=eq.${clientId}`, {
       method: "DELETE",
-      headers: { 
-        "apikey": SUPABASE_ANON_KEY, 
-        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`, 
-        "Prefer": "return=minimal" 
+      headers: {
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+        "Prefer": "return=minimal"
       }
     });
-    
+
     if (!response.ok) {
       const txt = await response.text();
       throw new Error(`Error limpiando ${tabla}: ${txt}`);
+    }
+  }
+
+  // Verificación estricta: asegurar que no quedó ningún registro residual en ninguna tabla
+  for (const tabla of tablas) {
+    const checkResp = await fetch(
+      `${SUPABASE_URL}/rest/v1/${tabla}?select=id&client_id=eq.${clientId}&limit=1`,
+      {
+        method: "GET",
+        headers: {
+          "apikey": SUPABASE_ANON_KEY,
+          "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
+        }
+      }
+    );
+
+    if (!checkResp.ok) {
+      throw new Error(`No se pudo verificar la limpieza de ${tabla}.`);
+    }
+
+    const restantes = await checkResp.json();
+    if (Array.isArray(restantes) && restantes.length > 0) {
+      throw new Error(`Quedaron registros pendientes en ${tabla}. Intente reiniciar nuevamente.`);
     }
   }
 };
@@ -512,19 +539,10 @@ window.reiniciarCliente = async function (clientId) {
 
   // --- LAS 3 NUEVAS FUNCIONES DE DATA MAESTRA ---
 window.getMaestraSku = async function () {
-  const response = await fetch(
-    // Le agregamos &limit=5000 al final de la URL para sobreescribir el límite de Supabase
-    `${SUPABASE_URL}/rest/v1/maestra_sku?select=*&order=stock_number.asc&limit=5000`, 
-    {
-      method: "GET", 
-      headers: { 
-        "apikey": SUPABASE_ANON_KEY, 
-        "Authorization": `Bearer ${SUPABASE_ANON_KEY}` 
-      }
-    }
+  return await fetchAllRest(
+    `${SUPABASE_URL}/rest/v1/maestra_sku?select=*&order=stock_number.asc`,
+    "Error al cargar la Data Maestra."
   );
-  if (!response.ok) throw new Error("Error al cargar la Data Maestra.");
-  return await response.json();
 };
 
   window.actualizarMaestraSku = async function (id, payload) {
