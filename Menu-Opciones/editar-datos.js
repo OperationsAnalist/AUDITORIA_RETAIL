@@ -49,7 +49,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!Number.isFinite(num) || num < 0) return { ok: false, value: null };
     return { ok: true, value: num };
   }
-// --- ADAPTAR CABECERAS SI ES PREDISTRIBUIDO ---
+// --- ADAPTAR CABECERAS Y LEYENDA SEGÚN FLUJO ---
   if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
     // Tabla Query
     document.querySelector("#bodyQuery").previousElementSibling.innerHTML = `<tr><th>LPN</th><th>SKU</th><th>Descripción</th><th>UM</th><th>Cantidad</th></tr>`;
@@ -59,6 +59,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   } else {
     // Tabla Conteo Regular
     document.querySelector("#bodyConteo").previousElementSibling.innerHTML = `<tr><th>Auditor</th><th>Tienda</th><th>Bulto (Pallet)</th><th>EAN</th><th>Cantidad</th><th style="width:70px;text-align:center;">Eliminar</th></tr>`;
+    document.querySelectorAll("#leyendaDiscrepanciasConteo .solo-predi").forEach((el) => {
+      el.style.display = "none";
+    });
   }
 
   // --- MODALES ---
@@ -206,75 +209,81 @@ function agregarFilaConteo(r = {}) {
     // Si r viene vacío (nueva fila), usamos el auditor actual
     const auditorName = (r.auditor_email || user?.email || '').split('@')[0];
     
-const estiloRojo = "background-color: #fecaca; color: #b91c1c; font-weight: 900;";
-    const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
+const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
     const lpnLimpio = String(r.tienda || "").replace(/^0+/, "").trim();
 
-    let alertStyleEan = "";
+    let classEan = "";
     let titleEan = "";
-    let alertStyleLpn = "";
+    let classLpn = "";
     let titleLpn = "";
-    let alertStyleCant = "";
+    let classCant = "";
     let titleCant = "";
+    let colorBordeFila = "";
 
-    // 1. Detectar EAN intruso (no existe en ninguna fila del Query)
+    // 1. Detectar EAN intruso -> Rojo Carmesí
     if (validEansGlobal.size > 0 && eanLimpio !== "" && !validEansGlobal.has(eanLimpio)) {
-      alertStyleEan = estiloRojo;
-      titleEan = "Este código EAN/SKU NO existe en la base Query.";
+      classEan = "celda-alerta-ean";
+      titleEan = "EAN NO EXISTE: Este código EAN/SKU no figura en el Query.";
+      colorBordeFila = "#dc2626";
     }
 
     if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
-      // 2. Detectar LPN intruso (no existe en ninguna fila del Query)
+      // 2. Detectar LPN intruso -> Naranja Intenso
       if (validLpnsGlobal.size > 0 && lpnLimpio !== "" && !validLpnsGlobal.has(lpnLimpio)) {
-        alertStyleLpn = estiloRojo;
-        titleLpn = "Este LPN NO existe en la base Query.";
+        classLpn = "celda-alerta-lpn";
+        titleLpn = "LPN NO EXISTE: Este LPN no figura en el Query.";
+        if (!colorBordeFila) colorBordeFila = "#ea580c";
       }
 
-      // 3. Detectar cruce LPN + EAN inválido (LPN vacío o el EAN no corresponde a ese LPN)
-      if (validPairsGlobal.size > 0 && eanLimpio !== "" && !alertStyleEan && !alertStyleLpn) {
+      // 3. Detectar cruce LPN + EAN inválido -> Magenta
+      if (validPairsGlobal.size > 0 && eanLimpio !== "" && !classEan && !classLpn) {
         const pairKey = `${lpnLimpio}|${eanLimpio}`;
         if (!lpnLimpio || !validPairsGlobal.has(pairKey)) {
-          alertStyleLpn = estiloRojo;
-          alertStyleEan = estiloRojo;
+          classLpn = "celda-alerta-cruce";
+          classEan = "celda-alerta-cruce";
           titleLpn = !lpnLimpio
-            ? "Falta ingresar el LPN para este EAN."
-            : "CRUCE INVÁLIDO: Este EAN NO pertenece a este LPN en el Query.";
+            ? "CRUCE LPN+EAN: Falta ingresar el LPN para este EAN."
+            : "CRUCE LPN+EAN: Este EAN no pertenece a este LPN en el Query.";
           titleEan = titleLpn;
+          if (!colorBordeFila) colorBordeFila = "#db2777";
         }
       }
 
-      // 4. Detectar sobrante real (Real > Plan en el reporte)
+      // 4. Detectar sobrante real (Real > Plan) -> Turquesa / Cian
       if (sobrantesPairsGlobal.size > 0 && lpnLimpio !== "" && eanLimpio !== "") {
         const pairKey = `${lpnLimpio}|${eanLimpio}`;
         if (sobrantesPairsGlobal.has(pairKey)) {
-          alertStyleCant = estiloRojo;
-          titleCant = "SOBRANTE: La cantidad contada para este LPN + EAN supera el Plan del Query.";
+          classCant = "celda-alerta-sobrante";
+          titleCant = "SOBRANTE: La cantidad contada supera el Plan del Query.";
+          if (!colorBordeFila) colorBordeFila = "#0891b2";
         }
       }
 
-      // Resaltar visualmente toda la fila si tiene cualquier alerta para encontrarla rápido
-      if (alertStyleLpn || alertStyleEan || alertStyleCant) {
-        tr.style.borderLeft = "4px solid #dc2626";
-        tr.style.backgroundColor = "#fff1f2";
+      if (colorBordeFila) {
+        tr.style.borderLeft = `4px solid ${colorBordeFila}`;
       }
 
       tr.innerHTML = `
         <td>${auditorName}</td>
         <td contenteditable="true" data-field="bulto">${r.bulto || ''}</td>
-        <td contenteditable="true" data-field="tienda" style="${alertStyleLpn}" title="${titleLpn}">${r.tienda || ''}</td>
-        <td contenteditable="true" data-field="ean" style="${alertStyleEan}" title="${titleEan}">${r.ean || ''}</td>
-        <td contenteditable="true" data-field="cantidad" class="col-number" style="${alertStyleCant}" title="${titleCant}">${r.cantidad !== null && r.cantidad !== undefined ? r.cantidad : ''}</td>
+        <td contenteditable="true" data-field="tienda" class="${classLpn}" title="${titleLpn}">${r.tienda || ''}</td>
+        <td contenteditable="true" data-field="ean" class="${classEan}" title="${titleEan}">${r.ean || ''}</td>
+        <td contenteditable="true" data-field="cantidad" class="col-number ${classCant}" title="${titleCant}">${r.cantidad !== null && r.cantidad !== undefined ? r.cantidad : ''}</td>
         <td style="text-align:center;"><button class="btn-delete-row" style="color:#dc2626; font-weight:bold; background:transparent; border:none; cursor:pointer; font-size:16px;">✕</button></td>
       `;
     } else {
-        tr.innerHTML = `
-          <td>${auditorName}</td>
-          <td contenteditable="true" data-field="tienda">${r.tienda || ''}</td>
-          <td contenteditable="true" data-field="bulto">${r.bulto || ''}</td>
-          <td contenteditable="true" data-field="ean" style="${alertStyleEan}" title="${alertStyleEan ? 'Este código NO existe en la base Query.' : ''}">${r.ean || ''}</td>
-          <td contenteditable="true" data-field="cantidad" class="col-number">${r.cantidad !== null && r.cantidad !== undefined ? r.cantidad : ''}</td>
-          <td style="text-align:center;"><button class="btn-delete-row" style="color:#dc2626; font-weight:bold; background:transparent; border:none; cursor:pointer; font-size:16px;">✕</button></td>
-        `;
+      if (colorBordeFila) {
+        tr.style.borderLeft = `4px solid ${colorBordeFila}`;
+      }
+
+      tr.innerHTML = `
+        <td>${auditorName}</td>
+        <td contenteditable="true" data-field="tienda">${r.tienda || ''}</td>
+        <td contenteditable="true" data-field="bulto">${r.bulto || ''}</td>
+        <td contenteditable="true" data-field="ean" class="${classEan}" title="${titleEan}">${r.ean || ''}</td>
+        <td contenteditable="true" data-field="cantidad" class="col-number">${r.cantidad !== null && r.cantidad !== undefined ? r.cantidad : ''}</td>
+        <td style="text-align:center;"><button class="btn-delete-row" style="color:#dc2626; font-weight:bold; background:transparent; border:none; cursor:pointer; font-size:16px;">✕</button></td>
+      `;
     }
     
     // Si editan el texto, marcamos la fila y replicamos Paleta/LPN si aplica (SOLO PREDISTRIBUIDO)
