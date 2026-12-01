@@ -30,12 +30,25 @@ document.addEventListener("DOMContentLoaded", async () => {
 // Arrays en memoria
   let dataQuery = [];
   let dataConteo = [];
-let conteoEliminados = []; 
+  let conteoEliminados = []; 
+  let guardandoConteoEnCurso = false;
+  let redirigiendoTrasGuardar = false;
   let validEansGlobal = new Set();      // Guardará los códigos EAN/SKU permitidos
   let validLpnsGlobal = new Set();      // Guardará los LPN permitidos
   let validPairsGlobal = new Set();     // Combinaciones LPN|EAN válidas en el Query/Reporte
   let sobrantesPairsGlobal = new Set(); // Combinaciones LPN|EAN con sobrante real (Real > Plan)
 
+  function limpiarCeldaTexto(valor) {
+    return String(valor ?? "").replace(/\u00A0/g, " ").replace(/\r?\n/g, " ").trim();
+  }
+
+  function parsearCantidadCelda(valorRaw) {
+    const limpio = limpiarCeldaTexto(valorRaw).replace(",", ".");
+    if (limpio === "") return { ok: true, value: null };
+    const num = Number(limpio);
+    if (!Number.isFinite(num) || num < 0) return { ok: false, value: null };
+    return { ok: true, value: num };
+  }
 // --- ADAPTAR CABECERAS SI ES PREDISTRIBUIDO ---
   if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
     // Tabla Query
@@ -78,6 +91,20 @@ let conteoEliminados = [];
       if(confirmAcceptBtn) confirmAcceptBtn.onclick = () => { confirmModal.classList.add("oculto"); resolve(true); };
     });
   }
+
+// Limpiar pegado desde Excel para evitar HTML o saltos de línea invisibles dentro de celdas
+  function manejarPegadoLimpio(e) {
+    const celda = e.target;
+    if (!celda || celda.getAttribute("contenteditable") !== "true") return;
+    e.preventDefault();
+    const textoPlano = (e.clipboardData || window.clipboardData).getData("text/plain") || "";
+    const limpio = textoPlano.split(/\r?\n/)[0].split("\t")[0].replace(/\u00A0/g, " ").trim();
+    celda.textContent = limpio;
+    celda.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  bodyQuery.addEventListener("paste", manejarPegadoLimpio);
+  bodyConteo.addEventListener("paste", manejarPegadoLimpio);
 
 // --- INICIO DE CARGA ---
   await cargarDatos();
@@ -254,8 +281,11 @@ const estiloRojo = "background-color: #fecaca; color: #b91c1c; font-weight: 900;
     tr.addEventListener("input", (e) => {
       tr.classList.add("row-modified");
 
-      if (cliente.tipo_flujo === "PREDISTRIBUIDO" && e.target?.dataset?.field === "ean") {
-        replicarPaletaYLpnPredistribuido(tr);
+      if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
+        const campoEditado = e.target?.dataset?.field;
+        if (campoEditado === "ean" || campoEditado === "tienda") {
+          replicarPaletaYLpnPredistribuido(tr, campoEditado);
+        }
       }
     });
 
@@ -297,7 +327,7 @@ const estiloRojo = "background-color: #fecaca; color: #b91c1c; font-weight: 900;
   }
 
   // --- REPLICAR PALETA Y LPN EN FILAS NUEVAS (SOLO PREDISTRIBUIDO) ---
-  function replicarPaletaYLpnPredistribuido(tr) {
+  function replicarPaletaYLpnPredistribuido(tr, campoDisparador = "ean") {
     if (cliente.tipo_flujo !== "PREDISTRIBUIDO") return;
     if (!tr || tr.dataset.esNueva !== "true") return;
 
@@ -307,33 +337,37 @@ const estiloRojo = "background-color: #fecaca; color: #b91c1c; font-weight: 900;
 
     if (!tdBulto || !tdTienda || !tdEan) return;
 
-    const eanActual = tdEan.textContent.trim();
-    if (!eanActual) return; // Solo replica cuando se ingresa un EAN
+    const eanActual = limpiarCeldaTexto(tdEan.textContent);
+    const lpnDigitado = limpiarCeldaTexto(tdTienda.textContent);
+    if (campoDisparador === "ean" && !eanActual) return;
+    if (campoDisparador === "tienda" && !lpnDigitado) return;
 
-    let paletaActual = tdBulto.textContent.trim();
-    let lpnActual = tdTienda.textContent.trim();
+    let paletaActual = limpiarCeldaTexto(tdBulto.textContent);
+    let lpnActual = lpnDigitado;
 
-    if (paletaActual && lpnActual) return; // Si ya tiene ambos valores, no sobreescribe nada
+    if (paletaActual && (campoDisparador === "tienda" || lpnActual)) return;
 
-    // Recorremos hacia arriba únicamente entre las filas agregadas
+    // Busca hacia arriba en cualquier fila visible (existente o agregada) sin alterar filas superiores
     let filaAnterior = tr.previousElementSibling;
-    while (filaAnterior && filaAnterior.dataset.esNueva === "true" && (!paletaActual || !lpnActual)) {
-      if (!paletaActual) {
-        const prevPaleta = filaAnterior.querySelector('[data-field="bulto"]')?.textContent.trim() || "";
-        if (prevPaleta) paletaActual = prevPaleta;
-      }
-      if (!lpnActual) {
-        const prevLpn = filaAnterior.querySelector('[data-field="tienda"]')?.textContent.trim() || "";
-        if (prevLpn) lpnActual = prevLpn;
+    while (filaAnterior && (!paletaActual || (campoDisparador === "ean" && !lpnActual))) {
+      if (filaAnterior.style.display !== "none" && !filaAnterior.querySelector("td[colspan]")) {
+        if (!paletaActual) {
+          const prevPaleta = limpiarCeldaTexto(filaAnterior.querySelector('[data-field="bulto"]')?.textContent);
+          if (prevPaleta) paletaActual = prevPaleta;
+        }
+        if (campoDisparador === "ean" && !lpnActual) {
+          const prevLpn = limpiarCeldaTexto(filaAnterior.querySelector('[data-field="tienda"]')?.textContent);
+          if (prevLpn) lpnActual = prevLpn;
+        }
       }
       filaAnterior = filaAnterior.previousElementSibling;
     }
 
-    if (!tdBulto.textContent.trim() && paletaActual) {
+    if (!limpiarCeldaTexto(tdBulto.textContent) && paletaActual) {
       tdBulto.textContent = paletaActual;
       tr.classList.add("row-modified");
     }
-    if (!tdTienda.textContent.trim() && lpnActual) {
+    if (campoDisparador === "ean" && !limpiarCeldaTexto(tdTienda.textContent) && lpnActual) {
       tdTienda.textContent = lpnActual;
       tr.classList.add("row-modified");
     }
@@ -356,25 +390,28 @@ const estiloRojo = "background-color: #fecaca; color: #b91c1c; font-weight: 900;
       if(primeraCeldaEditable) primeraCeldaEditable.focus();
     });
   }
-// --- BUSCADORES ---
+// --- BUSCADORES (FILTRADO VISUAL SIN PERDER EDICIONES NI FILAS AGREGADAS) ---
   buscarQuery.addEventListener("input", (e) => {
-    const text = e.target.value.toLowerCase();
-    const filtrado = dataQuery.filter(r => 
-      (r.sku || "").toLowerCase().includes(text) || 
-      (r.descripcion || "").toLowerCase().includes(text) ||
-      (r.columna_e || "").toLowerCase().includes(text) // Añadida búsqueda por LPN en Query
-    );
-    renderQuery(filtrado);
+    const text = limpiarCeldaTexto(e.target.value).toLowerCase();
+    Array.from(bodyQuery.querySelectorAll("tr")).forEach((tr) => {
+      if (tr.querySelector("td[colspan]")) return;
+      const contenido = tr.textContent.toLowerCase();
+      tr.style.display = !text || contenido.includes(text) ? "" : "none";
+    });
   });
   
   buscarConteo.addEventListener("input", (e) => {
-    const text = e.target.value.toLowerCase();
-    const filtrado = dataConteo.filter(r => 
-      (r.ean || "").toLowerCase().includes(text) || 
-      (r.bulto || "").toLowerCase().includes(text) ||
-      (r.tienda || "").toLowerCase().includes(text) // Añadida búsqueda por LPN (Tienda) en Conteo
-    );
-    renderConteo(filtrado);
+    const text = limpiarCeldaTexto(e.target.value).toLowerCase();
+    Array.from(bodyConteo.querySelectorAll("tr")).forEach((tr) => {
+      if (tr.querySelector("td[colspan]")) return;
+      // Siempre mantener visibles las filas nuevas agregadas en esta sesión
+      if (tr.dataset.esNueva === "true") {
+        tr.style.display = "";
+        return;
+      }
+      const contenido = tr.textContent.toLowerCase();
+      tr.style.display = !text || contenido.includes(text) ? "" : "none";
+    });
   });
 
   // --- GUARDAR CAMBIOS QUERY ---
@@ -419,90 +456,182 @@ const estiloRojo = "background-color: #fecaca; color: #b91c1c; font-weight: 900;
     }
   });
 
-  // --- GUARDAR CAMBIOS CONTEO (MAGIA TEMPORAL APLICADA) ---
+  // --- GUARDAR CAMBIOS CONTEO (BLINDADO CONTRA DUPLICADOS, CRUCES Y PÉRDIDAS) ---
   btnGuardarConteo.addEventListener("click", async () => {
-    const todasModificadas = Array.from(bodyConteo.querySelectorAll(".row-modified"));
+    if (guardandoConteoEnCurso) return;
+    if (!user || !user.email) {
+      return mostrarModal("Sesión inválida", "No se detectó el usuario activo. Vuelva a iniciar sesión.", "error");
+    }
 
-    // Filtramos filas nuevas que quedaron completamente vacías (sin EAN ni datos)
-    const filasModificadas = todasModificadas.filter((tr) => {
-      if (tr.dataset.id) return true; // Fila existente modificada
-      if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
-        replicarPaletaYLpnPredistribuido(tr); // Asegura replicación antes de guardar
+    const todasModificadas = Array.from(bodyConteo.querySelectorAll(".row-modified"));
+    const filasModificadas = [];
+
+    for (const tr of todasModificadas) {
+      if (cliente.tipo_flujo === "PREDISTRIBUIDO" && !tr.dataset.id) {
+        replicarPaletaYLpnPredistribuido(tr, "ean");
       }
-      const tienda = tr.querySelector('[data-field="tienda"]')?.textContent.trim() || "";
-      const bulto = tr.querySelector('[data-field="bulto"]')?.textContent.trim() || "";
-      const ean = tr.querySelector('[data-field="ean"]')?.textContent.trim() || "";
-      const cant = tr.querySelector('[data-field="cantidad"]')?.textContent.trim() || "";
-      return (tienda !== "" || bulto !== "" || ean !== "" || cant !== "");
-    });
-    
-    if(!filasModificadas.length && !conteoEliminados.length) {
+
+      const tienda = limpiarCeldaTexto(tr.querySelector('[data-field="tienda"]')?.textContent);
+      const bulto = limpiarCeldaTexto(tr.querySelector('[data-field="bulto"]')?.textContent);
+      const ean = limpiarCeldaTexto(tr.querySelector('[data-field="ean"]')?.textContent);
+      const cantRaw = limpiarCeldaTexto(tr.querySelector('[data-field="cantidad"]')?.textContent);
+
+      // Ignorar filas nuevas dejadas totalmente en blanco
+      if (!tr.dataset.id && tienda === "" && bulto === "" && ean === "" && cantRaw === "") {
+        tr.classList.remove("row-modified");
+        continue;
+      }
+
+      // Validación 1: Nunca permitir guardar ni vaciar un registro sin EAN
+      if (ean === "") {
+        tr.style.display = "";
+        tr.querySelector('[data-field="ean"]')?.focus();
+        return mostrarModal(
+          "Fila sin código EAN",
+          "No se puede guardar una fila de conteo con el EAN vacío. Complete el EAN o elimine la fila con ✕.",
+          "error"
+        );
+      }
+
+      // Validación 2: En Predistribuido, exigir LPN para evitar cruces huérfanos
+      if (cliente.tipo_flujo === "PREDISTRIBUIDO" && tienda === "") {
+        tr.style.display = "";
+        tr.querySelector('[data-field="tienda"]')?.focus();
+        return mostrarModal(
+          "Falta LPN en fila",
+          `El EAN ${ean} no tiene LPN asignado. Complete el LPN antes de guardar para evitar cruces.`,
+          "error"
+        );
+      }
+
+      // Validación 3: Cantidad numérica válida
+      const cantParsed = parsearCantidadCelda(cantRaw);
+      if (!cantParsed.ok) {
+        tr.style.display = "";
+        tr.querySelector('[data-field="cantidad"]')?.focus();
+        return mostrarModal(
+          "Cantidad inválida",
+          `La cantidad "${cantRaw}" en el EAN ${ean} no es un número válido.`,
+          "error"
+        );
+      }
+
+      filasModificadas.push({
+        tr,
+        id: tr.dataset.id || null,
+        payload: {
+          tienda,
+          bulto,
+          ean,
+          cantidad: cantParsed.value
+        }
+      });
+    }
+
+    if (!filasModificadas.length && !conteoEliminados.length) {
       return mostrarModal("Sin cambios", "No eliminaste ni modificaste ninguna fila.", "error");
     }
 
-    const confirmar = await mostrarConfirmacion("¿Guardar Conteo?", `Se actualizarán/crearán ${filasModificadas.length} filas y se eliminarán ${conteoEliminados.length} de la base de datos.`);
+    const confirmar = await mostrarConfirmacion(
+      "¿Guardar Conteo?",
+      `Se actualizarán/crearán ${filasModificadas.length} filas y se eliminarán ${conteoEliminados.length} de la base de datos.`
+    );
     if (!confirmar) return;
 
+    guardandoConteoEnCurso = true;
     btnGuardarConteo.disabled = true;
     loadingOverlay.classList.remove("oculto");
 
     try {
-      // 1. ELIMINAMOS EN SUPABASE LO QUE BORRASTE DE LA PANTALLA
-      for (const idEliminado of conteoEliminados) {
+      // 1. Eliminar registros marcados con X (limpiando el array a medida que se confirman)
+      while (conteoEliminados.length > 0) {
+        const idEliminado = conteoEliminados[0];
         await window.eliminarConteoItem(idEliminado);
+        conteoEliminados.shift();
       }
 
-      // 2. CREAMOS UN LOTE SI HAY FILAS NUEVAS
+      // 2. Obtener/crear lote si hay filas nuevas
       let loteActual = null;
-      if (filasModificadas.some(tr => !tr.dataset.id)) {
+      if (filasModificadas.some((item) => !item.id)) {
         loteActual = await window.getOrCreateConteoLote({ clientId: cliente.id, auditorEmail: user.email });
       }
 
-      // 3. ACTUALIZAMOS O INSERTAMOS
-      for (const tr of filasModificadas) {
-        const id = tr.dataset.id;
-        const cantValor = tr.querySelector('[data-field="cantidad"]').textContent.trim();
-
-        const payload = {
-          tienda: tr.querySelector('[data-field="tienda"]').textContent.trim(),
-          bulto: tr.querySelector('[data-field="bulto"]').textContent.trim(),
-          ean: tr.querySelector('[data-field="ean"]').textContent.trim(),
-          cantidad: cantValor === "" ? null : Number(cantValor) 
-        };
+      // 3. Actualizar o insertar asignando inmediatamente el ID devuelto (evita duplicados en reintentos)
+      for (const item of filasModificadas) {
+        const { tr, id, payload } = item;
 
         if (id) {
-          // Si tiene ID, existía y solo lo modificó
-          await window.actualizarConteoItem(id, payload);
+          if (typeof window.actualizarConteoItemVerificado === "function") {
+            const actualizado = await window.actualizarConteoItemVerificado(id, payload);
+            if (!actualizado) {
+              throw new Error(`El registro ID ${id} (EAN ${payload.ean}) ya no existe en la base de datos. Recargue la vista.`);
+            }
+          } else {
+            await window.actualizarConteoItem(id, payload);
+          }
         } else {
-          // Si no tiene ID, es una fila agregada con el botón
-          payload.client_id = cliente.id;
-          payload.conteo_lote_id = loteActual.id;
-          payload.auditor_email = user.email;
-          await window.insertarConteoItem(payload); 
+          const nuevoPayload = {
+            ...payload,
+            client_id: cliente.id,
+            conteo_lote_id: loteActual.id,
+            auditor_email: user.email
+          };
+
+          if (typeof window.insertarConteoItemRetorno === "function") {
+            const creado = await window.insertarConteoItemRetorno(nuevoPayload);
+            if (creado && creado.id) {
+              tr.dataset.id = creado.id;
+            }
+          } else {
+            await window.insertarConteoItem(nuevoPayload);
+          }
+          delete tr.dataset.esNueva;
         }
+
         tr.classList.remove("row-modified");
       }
-      
-      conteoEliminados = []; // Vaciamos la basura
+
       localStorage.removeItem(`reportePredi_${cliente.id}`); // Fuerza recálculo
+
+      if (typeof window.registrarLog === "function") {
+        await window.registrarLog(`CLIENTE_${cliente.id}`, "EDITAR_CONTEO", user?.nombre || user?.email || "Desconocido");
+      }
 
       // --- SOLO PREDISTRIBUIDO: RETORNAR Y EJECUTAR PROCESAR AUTOMÁTICAMENTE ---
       if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
+        redirigiendoTrasGuardar = true;
         sessionStorage.setItem("autoProcesarSodimacPre", String(cliente.id));
         window.location.href = "./auditoria-sodimac-pre.html";
         return;
       }
 
-      // FLUJO REGULAR (se mantiene sin cambios)
+      // FLUJO REGULAR
       mostrarModal("Éxito", "Tus cambios de CONTEO se guardaron en la Nube.", "success");
       await cargarDatos();
     } catch (e) {
       mostrarModal("Error", "Error al guardar Conteo: " + e.message, "error");
     } finally {
+      guardandoConteoEnCurso = false;
       btnGuardarConteo.disabled = false;
       loadingOverlay.classList.add("oculto");
     }
   });
+
+  // Advertir si intentan salir o recargar con ediciones, filas nuevas o eliminaciones sin guardar
+  window.addEventListener("beforeunload", (e) => {
+    if (redirigiendoTrasGuardar) return;
+    const hayPendientes =
+      guardandoConteoEnCurso ||
+      conteoEliminados.length > 0 ||
+      bodyQuery.querySelector(".row-modified") !== null ||
+      bodyConteo.querySelector(".row-modified") !== null;
+
+    if (hayPendientes) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
   function normalizarLogo(logoUrl) {
     if (!logoUrl) return "../IMG/logo.png";
     if (logoUrl.startsWith("IMG/")) return "../" + logoUrl;
