@@ -228,14 +228,35 @@ async function guardarConteo(finalizar) {
       bloquearBotones(false);
     }
   }
-  function agregarFilas(cantidad) {
-    for (let i = 0; i < cantidad; i++) agregarFila();
+  function actualizarCorrelativosItem() {
+    const filas = Array.from(conteoBody.querySelectorAll("tr"));
+    filas.forEach((tr, index) => {
+      const tdItem = tr.querySelector(".col-item");
+      if (tdItem) tdItem.textContent = index + 1;
+    });
   }
 
-  function agregarFila(data = {}) {
+  function agregarFilas(cantidad) {
+    for (let i = 0; i < cantidad; i++) agregarFila({}, false);
+    actualizarCorrelativosItem();
+  }
+
+  function agregarFila(data = {}, actualizarNumeracion = true) {
     const tr = document.createElement("tr");
     if (data.id) tr.dataset.id = data.id;
     if (data.syncPendiente) tr.dataset.syncPendiente = "true";
+
+    // Columna visual ITEM (solo guía visual, no impacta Supabase)
+    const tdItem = document.createElement("td");
+    tdItem.className = "col-item";
+    tdItem.style.textAlign = "center";
+    tdItem.style.fontWeight = "600";
+    tdItem.style.color = "#64748b";
+    tdItem.style.backgroundColor = "#f8fafc";
+    tdItem.style.userSelect = "none";
+    tdItem.textContent = conteoBody.children.length + 1;
+    tr.appendChild(tdItem);
+
     // APLICAMOS LAS NUEVAS CABECERAS PREDISTRIBUIDAS
     const campos = [
       { field: "paleta", placeholder: "Paleta", value: data.paleta },
@@ -266,6 +287,7 @@ async function guardarConteo(finalizar) {
         try {
           await window.eliminarConteoItem(tr.dataset.id);
           tr.remove();
+          actualizarCorrelativosItem();
           guardarRespaldoLocal();
           ocultarLoading();
         } catch (error) {
@@ -274,12 +296,14 @@ async function guardarConteo(finalizar) {
         }
       } else {
         tr.remove();
+        actualizarCorrelativosItem();
         guardarRespaldoLocal();
       }
     });
 
-tr.appendChild(tdAccion);
+    tr.appendChild(tdAccion);
     conteoBody.appendChild(tr);
+    if (actualizarNumeracion) actualizarCorrelativosItem();
     return tr;
   }
 
@@ -368,6 +392,7 @@ function manejarPegadoExcel(event) {
       let valorLimpio = texto.replace(/\r?\n/g, " ").trim();
       target.textContent = valorLimpio;
       const trActual = target.parentElement;
+      autocompletarDesdeSuperiores(trActual, target.dataset.field);
       trActual.dataset.syncPendiente = "true";
       guardarRespaldoLocal();
       sincronizarFilaConHijas(trActual, target.dataset.field);
@@ -398,6 +423,14 @@ function manejarPegadoExcel(event) {
           td.textContent = valorLimpio;
         }
       });
+
+      const eanPegado = limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent);
+      const lpnPegado = limpiarTexto(tr.querySelector('[data-field="lpn"]')?.textContent);
+      if (eanPegado) {
+        autocompletarDesdeSuperiores(tr, "ean");
+      } else if (lpnPegado) {
+        autocompletarDesdeSuperiores(tr, "lpn");
+      }
 
       tr.dataset.syncPendiente = "true";
       filasAfectadas.push(tr);
@@ -812,11 +845,64 @@ function manejarPegadoExcel(event) {
     }
   }
 
-  // Respaldo instantáneo al digitar + envío a Supabase 400ms después
+  function autocompletarDesdeSuperiores(tr, campo) {
+    if (!tr) return;
+    if (campo !== "ean" && campo !== "lpn") return;
+
+    const filas = Array.from(conteoBody.querySelectorAll("tr"));
+    const idx = filas.indexOf(tr);
+    if (idx <= 0) return;
+
+    const tdPaleta = tr.querySelector('[data-field="paleta"]');
+    const tdLpn = tr.querySelector('[data-field="lpn"]');
+    const tdEan = tr.querySelector('[data-field="ean"]');
+
+    const valPaleta = limpiarTexto(tdPaleta?.textContent);
+    const valLpn = limpiarTexto(tdLpn?.textContent);
+    const valEan = limpiarTexto(tdEan?.textContent);
+
+    // Caso 1: Se digita EAN -> replicar Paleta y/o LPN superiores si están vacíos
+    if (campo === "ean" && valEan !== "") {
+      if (!valPaleta && tdPaleta) {
+        for (let i = idx - 1; i >= 0; i--) {
+          const supPaleta = limpiarTexto(filas[i].querySelector('[data-field="paleta"]')?.textContent);
+          if (supPaleta) {
+            tdPaleta.textContent = supPaleta;
+            break;
+          }
+        }
+      }
+      if (!valLpn && tdLpn) {
+        for (let i = idx - 1; i >= 0; i--) {
+          const supLpn = limpiarTexto(filas[i].querySelector('[data-field="lpn"]')?.textContent);
+          if (supLpn) {
+            tdLpn.textContent = supLpn;
+            break;
+          }
+        }
+      }
+    }
+
+    // Caso 2: Se digita LPN -> replicar Paleta superior si está vacío
+    if (campo === "lpn" && valLpn !== "") {
+      if (!valPaleta && tdPaleta) {
+        for (let i = idx - 1; i >= 0; i--) {
+          const supPaleta = limpiarTexto(filas[i].querySelector('[data-field="paleta"]')?.textContent);
+          if (supPaleta) {
+            tdPaleta.textContent = supPaleta;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Replicación visual inmediata + respaldo local + envío a Supabase 400ms después
   conteoBody.addEventListener("input", (e) => {
     if (!e.target.hasAttribute("contenteditable")) return;
     const tr = e.target.parentElement;
     const campo = e.target.dataset.field;
+    autocompletarDesdeSuperiores(tr, campo);
     tr.dataset.syncPendiente = "true";
     guardarRespaldoLocal();
 
