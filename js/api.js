@@ -764,4 +764,57 @@ if (!response.ok) {
     return Array.isArray(payload) ? data : (data[0] || null);
   };
 
+  // Sincronización incremental 100% segura (PATCH por ID + POST en lote, sin DELETE masivo)
+  window.sincronizarConteoSeguro = async function ({ clientId, auditorEmail, items }) {
+    const lote = await window.getOrCreateConteoLote({ clientId, auditorEmail });
+    const resultados = [];
+
+    const existentes = items.filter((it) => it.id);
+    const nuevos = items.filter((it) => !it.id);
+
+    // 1. Actualizar registros existentes en bloques paralelos de 15
+    const chunkUpdate = 15;
+    for (let i = 0; i < existentes.length; i += chunkUpdate) {
+      const bloque = existentes.slice(i, i + chunkUpdate);
+      await Promise.all(
+        bloque.map(async (item) => {
+          const payload = {
+            tienda: item.tienda,
+            bulto: item.bulto,
+            ean: item.ean,
+            cantidad: item.cantidad
+          };
+          const actualizado = await window.actualizarConteoItemVerificado(item.id, payload);
+          if (actualizado) {
+            resultados.push({ rowIndex: item.rowIndex, id: actualizado.id });
+          } else {
+            nuevos.push(item);
+          }
+        })
+      );
+    }
+
+    // 2. Insertar registros nuevos en lotes de 500 retornando sus IDs exactos
+    if (nuevos.length > 0) {
+      const registrosInsert = nuevos.map((item) => ({
+        conteo_lote_id: lote.id,
+        client_id: clientId,
+        auditor_email: auditorEmail,
+        tienda: item.tienda,
+        bulto: item.bulto,
+        ean: item.ean,
+        cantidad: item.cantidad
+      }));
+
+      const insertados = await window.insertarConteoItemsLoteRetornando(registrosInsert);
+      nuevos.forEach((item, idx) => {
+        if (insertados[idx] && insertados[idx].id) {
+          resultados.push({ rowIndex: item.rowIndex, id: insertados[idx].id });
+        }
+      });
+    }
+
+    return { lote, resultados };
+  };
+
 })();
