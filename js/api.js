@@ -126,32 +126,30 @@ window.procesarCliente = async function (codigoCliente) {
 
 async function fetchAllRest(baseUrl, errorMsg) {
   const pageSize = 1000;
-  let from = 0;
+  let offset = 0;
   let acumulado = [];
+  const separator = baseUrl.includes("?") ? "&" : "?";
 
   while (true) {
-    const to = from + pageSize - 1;
-    const response = await fetch(baseUrl, {
+    const pagedUrl = `${baseUrl}${separator}limit=${pageSize}&offset=${offset}`;
+    const response = await fetch(pagedUrl, {
       method: "GET",
       headers: {
         "apikey": SUPABASE_ANON_KEY,
-        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
-        "Range": `${from}-${to}`
+        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
       }
     });
 
-    if (response.status === 416) break;
     if (!response.ok) throw new Error(errorMsg);
 
     const bloque = await response.json();
     acumulado = acumulado.concat(bloque);
     if (bloque.length < pageSize) break;
-    from += pageSize;
+    offset += pageSize;
   }
 
   return acumulado;
 }
-
 window.getReporteCliente = async function (clientId) {
   return await fetchAllRest(
     `${SUPABASE_URL}/rest/v1/reporte_items?select=*&client_id=eq.${clientId}&order=nro.asc`,
