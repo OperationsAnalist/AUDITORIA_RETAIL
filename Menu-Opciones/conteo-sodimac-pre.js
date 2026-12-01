@@ -38,9 +38,35 @@ document.addEventListener("DOMContentLoaded", async () => {
 
 let loteActual = null;
   const STORAGE_KEY = `borrador_conteo_sodimac_${cliente.id}_${user?.email || "anon"}`;
+  const TAB_ID = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const CHANNEL_NAME = `canal_conteo_sodimac_${cliente.id}_${user?.email || "anon"}`;
+  let pestanaBloqueada = false;
   let guardandoManual = false;
   let guardadosActivos = 0;
   let sincronizandoLote = false;
+
+  // Protección contra apertura simultánea en dos pestañas con el mismo auditor
+  if ("BroadcastChannel" in window) {
+    const canalTab = new BroadcastChannel(CHANNEL_NAME);
+    canalTab.postMessage({ tipo: "NUEVA_PESTANA", tabId: TAB_ID });
+    canalTab.onmessage = (ev) => {
+      if (ev.data?.tipo === "NUEVA_PESTANA" && ev.data.tabId !== TAB_ID) {
+        canalTab.postMessage({ tipo: "PESTANA_ACTIVA", tabId: TAB_ID });
+      } else if (ev.data?.tipo === "PESTANA_ACTIVA" && ev.data.tabId !== TAB_ID && !pestanaBloqueada) {
+        pestanaBloqueada = true;
+        bloquearBotones(true);
+        conteoBody.style.pointerEvents = "none";
+        conteoBody.style.opacity = "0.55";
+        actualizarIndicador("Pestaña duplicada bloqueada", "#dc2626", "#fee2e2");
+        mostrarModal(
+          "Sesión abierta en otra pestaña",
+          "Ya tienes este conteo abierto en otra pestaña. Cierra esta ventana para evitar cruce o pérdida de registros.",
+          "error"
+        );
+      }
+    };
+  }
+
   // 1. CARGAR LOGO Y TÍTULO
   if (clienteLogo) {
     clienteLogo.src = normalizarLogo(cliente.logo_url);
@@ -62,6 +88,7 @@ let loteActual = null;
 
   // --- EVENTOS ---
   btnAgregar50Filas.addEventListener("click", async () => {
+    if (pestanaBloqueada) return;
     mostrarLoading("Agregando filas", "Preparando 50 nuevas filas...");
     await esperar(250);
     agregarFilas(50);
@@ -73,8 +100,8 @@ let loteActual = null;
 
   conteoBody.addEventListener("keydown", manejarNavegacionEscaner);
   conteoBody.addEventListener("paste", manejarPegadoExcel);
-  conteoBody.addEventListener("focusin", seleccionarContenidoCelda);
-
+  conteoBody.addEventListener("focusin", prepararEdicionCelda);
+  conteoBody.addEventListener("dblclick", seleccionarContenidoCelda);
   // --- FUNCIONES PRINCIPALES ---
 async function cargarConteoExistente() {
     mostrarLoading("Cargando conteo", "Consultando registros del auditor...");
@@ -141,7 +168,16 @@ async function cargarConteoExistente() {
 
       registros = datosNube.map((n) => {
         const localEdit = pendientesPorId.get(String(n.id));
-        if (localEdit) return { ...localEdit, id: n.id, syncPendiente: true };
+        if (localEdit) {
+          const cambioReal =
+            limpiarTexto(localEdit.paletaEfectiva) !== limpiarTexto(n.bulto) ||
+            limpiarTexto(localEdit.lpnEfectivo) !== limpiarTexto(n.tienda) ||
+            limpiarTexto(localEdit.ean) !== limpiarTexto(n.ean) ||
+            (localEdit.cantidad ?? null) !== (n.cantidad ?? null);
+          if (cambioReal) {
+            return { ...localEdit, id: n.id, syncPendiente: true };
+          }
+        }
         return {
           id: n.id,
           paleta: n.bulto,
@@ -154,6 +190,7 @@ async function cargarConteoExistente() {
 
       // Solo agregamos filas sin ID si no fueron ya confirmadas en la nube justo antes del F5
       nuevosSinId.forEach((b) => {
+        if (!limpiarTexto(b.ean)) return;
         const k = firma(b.paletaEfectiva, b.lpnEfectivo, b.ean, b.cantidad);
         if (b.enVuelo && (conteoExtraNube.get(k) || 0) > 0) {
           conteoExtraNube.set(k, conteoExtraNube.get(k) - 1);
@@ -167,7 +204,8 @@ async function cargarConteoExistente() {
 
     conteoBody.innerHTML = "";
     if (registros.length > 0) {
-      registros.forEach((r) => agregarFila(r));
+      registros.forEach((r) => agregarFila(r, false));
+      actualizarCorrelativosItem();
       if (registros.length < 50) {
         agregarFilas(50 - registros.length);
       } else {
@@ -185,42 +223,112 @@ async function cargarConteoExistente() {
       sincronizarPendientes();
     }
   }
-async function guardarConteo(finalizar) {
-    if (guardandoManual) return;
-    const items = obtenerItemsTabla();
-    if (!items.length) return mostrarModal("Sin registros", "Debe ingresar al menos un EAN.", "error");
+
+  async function guardarConteo(finalizar) {
+    if (guardandoManual || pestanaBloqueada) return;
+
+    // 1. Verificar que ninguna fila ya registrada tenga el EAN borrado accidentalmente
+    const filaConError = conteoBody.querySelector("tr.fila-error-ean");
+    if (filaConError) {
+      const tdEanErr = filaConError.querySelector('[data-field="ean"]');
+      if (tdEanErr) tdEanErr.focus();
+      return mostrarModal(
+        "Fila protegida con EAN vacío",
+        "Hay una fila previamente guardada a la que se le borró el EAN. Restaure el EAN o elimínela con el botón ✕ antes de continuar.",
+        "error"
+      );
+    }
+
+    const filasDom = Array.from(conteoBody.querySelectorAll("tr"));
+    const itemsParaSincronizar = [];
+    let totalConEan = 0;
+
+    filasDom.forEach((tr, rowIndex) => {
+      const datos = extraerDatosFila(tr);
+      if (!datos.ean) return;
+      totalConEan++;
+      if (!tr.dataset.id || tr.dataset.syncPendiente === "true") {
+        itemsParaSincronizar.push({
+          rowIndex,
+          id: tr.dataset.id || null,
+          bulto: datos.bulto,
+          tienda: datos.tienda,
+          ean: datos.ean,
+          cantidad: datos.cantidad
+        });
+      }
+    });
+
+    if (totalConEan === 0) {
+      return mostrarModal("Sin registros", "Debe ingresar al menos un EAN.", "error");
+    }
+
+    if (finalizar) {
+      const confirmarFin = await mostrarConfirmacion(
+        "¿Finalizar conteo?",
+        `Se cerrará el conteo con ${totalConEan} registros verificados en Supabase.`
+      );
+      if (!confirmarFin) return;
+    }
 
     guardandoManual = true;
     bloquearBotones(true);
-    mostrarLoading(finalizar ? "Finalizando conteo" : "Guardando conteo", "Sincronizando registros en Supabase...");
+    mostrarLoading(finalizar ? "Finalizando conteo" : "Guardando conteo", "Verificando y sincronizando registros en Supabase...");
 
     try {
       await esperarGuardadosEnCurso();
 
-      const resultado = await window.guardarConteoAuditor({ clientId: cliente.id, auditorEmail: user.email, items });
+      const resultado = await window.sincronizarConteoSeguro({
+        clientId: cliente.id,
+        auditorEmail: user.email,
+        items: itemsParaSincronizar
+      });
       loteActual = resultado.lote;
 
-      localStorage.removeItem(STORAGE_KEY);
+      // Asignar los IDs devueltos a su fila exacta sin alterar el resto de filas
+      resultado.resultados.forEach(({ rowIndex, id }) => {
+        const tr = filasDom[rowIndex];
+        if (tr) {
+          tr.dataset.id = id;
+          delete tr.dataset.enVuelo;
+          delete tr.dataset.syncPendiente;
+          tr.classList.remove("fila-pendiente", "fila-error-ean");
+          tr.classList.add("fila-guardada");
+        }
+      });
+
+      // Marcar también cualquier otra fila con ID como confirmada
+      filasDom.forEach((tr) => {
+        if (tr.dataset.id) {
+          delete tr.dataset.syncPendiente;
+          tr.classList.remove("fila-pendiente");
+          tr.classList.add("fila-guardada");
+        }
+      });
+
+      guardarRespaldoLocal();
 
       if (finalizar) {
-        actualizarLoading("Marcando como finalizado...");
+        actualizarLoading("Cerrando lote de conteo...");
         await window.finalizarConteoAuditor({ loteId: loteActual.id });
         loteActual = null;
+        localStorage.removeItem(STORAGE_KEY);
       }
 
       if (typeof window.registrarLog === "function") {
-        await window.registrarLog(`CLIENTE_${cliente.id}`, 'REGISTRO_CONTEO', user?.nombre || user?.email || 'Desconocido');
+        await window.registrarLog(`CLIENTE_${cliente.id}`, finalizar ? "FINALIZAR_CONTEO" : "REGISTRO_CONTEO", user?.nombre || user?.email || "Desconocido");
       }
 
-      // Actualizar los nuevos IDs en el DOM para seguir editando fila por fila sin desfase
-      const idsOk = await sincronizarIdsPostGuardado();
-      if (!idsOk) {
-        await cargarConteoExistente();
-      }
+      actualizarIndicador("Guardado en nube ✓", "#16a34a", "#dcfce7");
       ocultarLoading();
-      mostrarModal(finalizar ? "Conteo finalizado" : "Conteo guardado", `Registros guardados: ${resultado.insertados}.`, "success");
+      mostrarModal(
+        finalizar ? "Conteo finalizado" : "Conteo guardado",
+        `Total de registros verificados en nube: ${totalConEan}.`,
+        "success"
+      );
     } catch (error) {
       console.error("Error guardando conteo:", error);
+      actualizarIndicador("Error al sincronizar", "#dc2626", "#fee2e2");
       ocultarLoading();
       mostrarModal("Error", error.message, "error");
     } finally {
@@ -243,17 +351,17 @@ async function guardarConteo(finalizar) {
 
   function agregarFila(data = {}, actualizarNumeracion = true) {
     const tr = document.createElement("tr");
-    if (data.id) tr.dataset.id = data.id;
+    if (data.id) {
+      tr.dataset.id = data.id;
+      tr.classList.add(data.syncPendiente ? "fila-pendiente" : "fila-guardada");
+    } else if (data.syncPendiente) {
+      tr.classList.add("fila-pendiente");
+    }
     if (data.syncPendiente) tr.dataset.syncPendiente = "true";
 
     // Columna visual ITEM (solo guía visual, no impacta Supabase)
     const tdItem = document.createElement("td");
     tdItem.className = "col-item";
-    tdItem.style.textAlign = "center";
-    tdItem.style.fontWeight = "600";
-    tdItem.style.color = "#64748b";
-    tdItem.style.backgroundColor = "#f8fafc";
-    tdItem.style.userSelect = "none";
     tdItem.textContent = conteoBody.children.length + 1;
     tr.appendChild(tdItem);
 
@@ -341,10 +449,29 @@ async function guardarConteo(finalizar) {
   function manejarNavegacionEscaner(event) {
     const celda = event.target;
     if (!celda || celda.getAttribute("contenteditable") !== "true") return;
+
+    // Tecla ESCAPE: restaura el valor original de la celda antes de editarla (como en Excel)
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (celda.dataset.valorPrevio !== undefined) {
+        celda.textContent = celda.dataset.valorPrevio;
+        const tr = celda.parentElement;
+        if (limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent)) {
+          tr.classList.remove("fila-error-ean");
+        }
+        guardarRespaldoLocal();
+      }
+      celda.blur();
+      return;
+    }
+
     if (event.key === "Enter") {
       event.preventDefault();
-      if (celda.dataset.field === "ean") moverASiguienteFilaEAN(celda);
-      else moverSiguienteCelda(celda);
+      if (celda.dataset.field === "ean" || celda.dataset.field === "cantidad") {
+        moverASiguienteFilaEAN(celda);
+      } else {
+        moverSiguienteCelda(celda);
+      }
     }
   }
 
@@ -358,7 +485,7 @@ async function guardarConteo(finalizar) {
       siguienteFila = conteoBody.children[indexFila + 1];
     }
     const siguienteEAN = siguienteFila.querySelector('[data-field="ean"]');
-    if (siguienteEAN) { siguienteEAN.focus(); seleccionarTexto(siguienteEAN); }
+    if (siguienteEAN) siguienteEAN.focus();
   }
 
   function moverSiguienteCelda(celdaActual) {
@@ -369,16 +496,14 @@ async function guardarConteo(finalizar) {
 
     if (siguienteCelda && siguienteCelda.getAttribute("contenteditable") === "true") {
       siguienteCelda.focus();
-      seleccionarTexto(siguienteCelda);
     } else {
       moverASiguienteFilaEAN(celdaActual);
     }
   }
 
-function manejarPegadoExcel(event) {
+  function manejarPegadoExcel(event) {
     const target = event.target;
-    // Solo permitimos pegar si estamos dentro de una celda editable
-    if (!target || target.getAttribute("contenteditable") !== "true") return;
+    if (!target || target.getAttribute("contenteditable") !== "true" || pestanaBloqueada) return;
 
     event.preventDefault();
 
@@ -387,18 +512,20 @@ function manejarPegadoExcel(event) {
 
     const tieneTabs = texto.includes("\t");
 
-// CASO 1: Pegado simple de una sola celda
+    // CASO 1: Pegado simple de una sola celda
     if (!tieneTabs) {
       let valorLimpio = texto.replace(/\r?\n/g, " ").trim();
       target.textContent = valorLimpio;
       const trActual = target.parentElement;
       autocompletarDesdeSuperiores(trActual, target.dataset.field);
       trActual.dataset.syncPendiente = "true";
+      trActual.classList.add("fila-pendiente");
       guardarRespaldoLocal();
-      sincronizarFilaConHijas(trActual, target.dataset.field);
+      sincronizarFila(trActual);
       if (target.dataset.field === "ean") moverASiguienteFilaEAN(target);
       return;
     }
+
     // CASO 2: Pegado Múltiple desde Excel (con Tabulaciones y Saltos de Línea)
     const filasPegadas = texto.split(/\r?\n/);
     const filaInicial = target.parentElement;
@@ -419,7 +546,7 @@ function manejarPegadoExcel(event) {
       columnas.forEach((valorCelda, cIndex) => {
         const td = tr.children[colInicialFisica + cIndex];
         if (td && td.getAttribute("contenteditable") === "true") {
-          let valorLimpio = valorCelda.replace(/^"|"$/g, '').trim();
+          let valorLimpio = valorCelda.replace(/^"|"$/g, "").trim();
           td.textContent = valorLimpio;
         }
       });
@@ -433,22 +560,40 @@ function manejarPegadoExcel(event) {
       }
 
       tr.dataset.syncPendiente = "true";
+      tr.classList.add("fila-pendiente");
       filasAfectadas.push(tr);
       rowActualIndex++;
     });
 
     const ultimaFila = conteoBody.children[rowActualIndex];
     if (ultimaFila) {
-      const celdaPaleta = ultimaFila.querySelector('[data-field="paleta"]');
-      if (celdaPaleta) celdaPaleta.focus();
+      const celdaEan = ultimaFila.querySelector('[data-field="ean"]');
+      if (celdaEan) celdaEan.focus();
     }
 
     guardarRespaldoLocal();
     sincronizarMultiplesFilas(filasAfectadas);
   }
+
   // --- UTILIDADES ---
+  function prepararEdicionCelda(event) {
+    const celda = event.target;
+    if (!celda || celda.getAttribute("contenteditable") !== "true") return;
+    // Guardar respaldo instantáneo para poder revertir con Escape
+    celda.dataset.valorPrevio = celda.textContent;
+    // Ubicar cursor al final sin seleccionar todo (protege celdas llenas de borrados accidentales)
+    const range = document.createRange();
+    range.selectNodeContents(celda);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
   function seleccionarContenidoCelda(event) {
-    if (event.target && event.target.getAttribute("contenteditable") === "true") seleccionarTexto(event.target);
+    if (event.target && event.target.getAttribute("contenteditable") === "true") {
+      seleccionarTexto(event.target);
+    }
   }
   function seleccionarTexto(elemento) {
     const range = document.createRange();
@@ -502,11 +647,13 @@ function manejarPegadoExcel(event) {
   }
 
 // --- AUTOGUARDADO FILA POR FILA EN SUPABASE + RESPALDO LOCAL ---
-  function actualizarIndicador(texto, color) {
+  function actualizarIndicador(texto, color = "#16a34a", fondo = "#dcfce7") {
     const el = document.getElementById("indicadorAutoguardado");
     if (el) {
       el.textContent = texto;
       el.style.color = color;
+      el.style.backgroundColor = fondo;
+      el.style.borderColor = color + "44";
     }
   }
 
@@ -590,7 +737,7 @@ function manejarPegadoExcel(event) {
   }
 
   async function sincronizarFila(tr) {
-    if (!tr || !tr.isConnected || guardandoManual) return;
+    if (!tr || !tr.isConnected || guardandoManual || pestanaBloqueada) return;
 
     if (tr._guardando) {
       tr._pendienteReintento = true;
@@ -599,37 +746,26 @@ function manejarPegadoExcel(event) {
 
     const datos = extraerDatosFila(tr);
 
-    // Si el auditor borró el EAN de una fila que ya estaba en Supabase, eliminarla para evitar filas fantasma
+    // PROTECCIÓN TOTAL: Nunca eliminar en Supabase si el EAN quedó vacío por accidente
     if (!datos.ean) {
       if (tr.dataset.id) {
-        tr._guardando = true;
-        tr._pendienteReintento = false;
-        guardadosActivos++;
-        actualizarIndicador("Eliminando línea vacía...", "#ca8a04");
-        try {
-          await window.eliminarConteoItem(tr.dataset.id);
-          delete tr.dataset.id;
-          delete tr.dataset.syncPendiente;
-          delete tr.dataset.enVuelo;
-          guardarRespaldoLocal();
-          actualizarIndicador("Guardado en nube ✓", "#16a34a");
-        } catch (error) {
-          console.error("Error eliminando fila sin EAN:", error);
-          tr.dataset.syncPendiente = "true";
-          guardarRespaldoLocal();
-          actualizarIndicador("Offline (Respaldo local)", "#dc2626");
-        } finally {
-          guardadosActivos--;
-          tr._guardando = false;
-        }
+        tr.classList.add("fila-error-ean");
+        tr.classList.remove("fila-guardada", "fila-pendiente");
+        actualizarIndicador("⚠ Fila con EAN vacío (protegida en BD)", "#dc2626", "#fee2e2");
+      } else {
+        tr.classList.remove("fila-error-ean", "fila-pendiente");
+        delete tr.dataset.syncPendiente;
+        guardarRespaldoLocal();
       }
       return;
     }
 
+    tr.classList.remove("fila-error-ean");
+    tr.classList.add("fila-pendiente");
     tr._guardando = true;
     tr._pendienteReintento = false;
     guardadosActivos++;
-    actualizarIndicador("Guardando...", "#ca8a04");
+    actualizarIndicador("Guardando...", "#b45309", "#fef3c7");
 
     try {
       if (!loteActual) {
@@ -647,7 +783,6 @@ function manejarPegadoExcel(event) {
           cantidad: datos.cantidad
         };
 
-        // Verificar que la fila aún exista en Supabase (evita pérdida silenciosa si se borró en Editar Datos)
         if (typeof window.actualizarConteoItemVerificado === "function") {
           const actualizado = await window.actualizarConteoItemVerificado(tr.dataset.id, payloadUpdate);
           if (!actualizado) {
@@ -678,7 +813,6 @@ function manejarPegadoExcel(event) {
           cantidad: datos.cantidad
         });
         if (creado && creado.id) {
-          // Si el usuario borró la fila con "✕" mientras el POST viajaba, la eliminamos de Supabase
           if (!tr.isConnected) {
             await window.eliminarConteoItem(creado.id);
             guardarRespaldoLocal();
@@ -687,17 +821,20 @@ function manejarPegadoExcel(event) {
           tr.dataset.id = creado.id;
         }
       }
+
       delete tr.dataset.enVuelo;
       delete tr.dataset.syncPendiente;
+      tr.classList.remove("fila-pendiente", "fila-error-ean");
+      tr.classList.add("fila-guardada");
       guardarRespaldoLocal();
-      actualizarIndicador("Guardado en nube ✓", "#16a34a");
+      actualizarIndicador("Guardado en nube ✓", "#16a34a", "#dcfce7");
     } catch (error) {
       console.error("Error guardando fila en Supabase:", error);
-      // Solo quitamos enVuelo si sabemos que el navegador está sin red
-      if (!navigator.onLine) delete tr.dataset.enVuelo;
+      delete tr.dataset.enVuelo;
       tr.dataset.syncPendiente = "true";
+      tr.classList.add("fila-pendiente");
       guardarRespaldoLocal();
-      actualizarIndicador("Offline (Respaldo local)", "#dc2626");
+      actualizarIndicador("Offline (Respaldo local activo)", "#dc2626", "#fee2e2");
     } finally {
       guardadosActivos--;
       tr._guardando = false;
@@ -708,20 +845,21 @@ function manejarPegadoExcel(event) {
   }
 
   async function sincronizarMultiplesFilas(filas) {
-    if (!filas || !filas.length || guardandoManual) return;
+    if (!filas || !filas.length || guardandoManual || pestanaBloqueada) return;
 
     const nuevas = [];
     const existentes = [];
 
     filas.forEach((tr) => {
-      if (!tr || !tr.isConnected || tr._guardando) return; // Evita doble POST con sincronizarFila
+      if (!tr || !tr.isConnected || tr._guardando) return;
       const datos = extraerDatosFila(tr);
       if (!datos.ean) return;
       if (tr.dataset.id) {
         existentes.push(tr);
       } else {
-        tr._guardando = true; // Bloquea la fila antes del POST en bloque
+        tr._guardando = true;
         tr.dataset.enVuelo = "true";
+        tr.classList.add("fila-pendiente");
         nuevas.push({ tr, datos });
       }
     });
@@ -729,7 +867,7 @@ function manejarPegadoExcel(event) {
     if (nuevas.length > 0) {
       guardarRespaldoLocal();
       guardadosActivos++;
-      actualizarIndicador("Guardando bloque...", "#ca8a04");
+      actualizarIndicador("Guardando bloque...", "#b45309", "#fef3c7");
       try {
         if (!loteActual) {
           loteActual = await window.getOrCreateConteoLote({
@@ -757,19 +895,22 @@ function manejarPegadoExcel(event) {
               tr.dataset.id = insertados[idx].id;
               delete tr.dataset.enVuelo;
               delete tr.dataset.syncPendiente;
+              tr.classList.remove("fila-pendiente");
+              tr.classList.add("fila-guardada");
             }
           });
         }
         guardarRespaldoLocal();
-        actualizarIndicador("Guardado en nube ✓", "#16a34a");
+        actualizarIndicador("Guardado en nube ✓", "#16a34a", "#dcfce7");
       } catch (error) {
         console.error("Error guardando pegado en Supabase:", error);
         nuevas.forEach(({ tr }) => {
-          if (!navigator.onLine) delete tr.dataset.enVuelo;
+          delete tr.dataset.enVuelo;
           tr.dataset.syncPendiente = "true";
+          tr.classList.add("fila-pendiente");
         });
         guardarRespaldoLocal();
-        actualizarIndicador("Offline (Respaldo local)", "#dc2626");
+        actualizarIndicador("Offline (Respaldo local activo)", "#dc2626", "#fee2e2");
       } finally {
         nuevas.forEach(({ tr }) => { tr._guardando = false; });
         guardadosActivos--;
@@ -782,7 +923,7 @@ function manejarPegadoExcel(event) {
   }
 
   async function sincronizarPendientes() {
-    if (guardandoManual || sincronizandoLote) return;
+    if (guardandoManual || sincronizandoLote || pestanaBloqueada) return;
     sincronizandoLote = true;
     try {
       const filasPendientes = Array.from(conteoBody.querySelectorAll("tr")).filter((tr) => {
@@ -812,39 +953,30 @@ function manejarPegadoExcel(event) {
     }
   }
 
-  async function sincronizarIdsPostGuardado() {
-    for (let intento = 0; intento < 2; intento++) {
-      try {
-        const datosNube = await window.getConteoAuditor({ clientId: cliente.id, auditorEmail: user.email });
-        const filasConEan = Array.from(conteoBody.querySelectorAll("tr")).filter(
-          tr => limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent) !== ""
-        );
-        if (datosNube.length === filasConEan.length) {
-          filasConEan.forEach((tr, idx) => {
-            tr.dataset.id = datosNube[idx].id;
-            delete tr.dataset.enVuelo;
-            delete tr.dataset.syncPendiente;
-          });
-          return true;
-        }
-      } catch (e) {
-        console.warn("Reintentando refrescar IDs tras guardar:", e);
-      }
-      await esperar(400);
-    }
-    return false;
-  }
-  async function sincronizarFilaConHijas(tr, campo) {
-    await sincronizarFila(tr);
-    if (campo === "paleta" || campo === "lpn") {
-      const hijas = obtenerFilasHijasAfectadas(tr, campo);
-      if (hijas.length > 0) {
-        guardarRespaldoLocal();
-        await sincronizarMultiplesFilas(hijas);
-      }
-    }
-  }
+  // Replicación visual inmediata + respaldo local + envío individual fila por fila (sin cascada)
+  conteoBody.addEventListener("input", (e) => {
+    if (!e.target.hasAttribute("contenteditable") || pestanaBloqueada) return;
+    const tr = e.target.parentElement;
+    const campo = e.target.dataset.field;
+    autocompletarDesdeSuperiores(tr, campo);
+    tr.dataset.syncPendiente = "true";
+    tr.classList.add("fila-pendiente");
+    guardarRespaldoLocal();
 
+    clearTimeout(tr._debounceTimer);
+    tr._debounceTimer = setTimeout(() => sincronizarFila(tr), 400);
+  });
+
+  // Envío inmediato al salir de la celda
+  conteoBody.addEventListener("blur", (e) => {
+    if (!e.target || e.target.getAttribute("contenteditable") !== "true" || pestanaBloqueada) return;
+    const tr = e.target.parentElement;
+    clearTimeout(tr._debounceTimer);
+    if (tr.dataset.syncPendiente === "true" && !tr._guardando) {
+      sincronizarFila(tr);
+    }
+  }, true);
+  
   function autocompletarDesdeSuperiores(tr, campo) {
     if (!tr) return;
     if (campo !== "ean" && campo !== "lpn") return;
@@ -896,30 +1028,6 @@ function manejarPegadoExcel(event) {
       }
     }
   }
-
-  // Replicación visual inmediata + respaldo local + envío a Supabase 400ms después
-  conteoBody.addEventListener("input", (e) => {
-    if (!e.target.hasAttribute("contenteditable")) return;
-    const tr = e.target.parentElement;
-    const campo = e.target.dataset.field;
-    autocompletarDesdeSuperiores(tr, campo);
-    tr.dataset.syncPendiente = "true";
-    guardarRespaldoLocal();
-
-    clearTimeout(tr._debounceTimer);
-    tr._debounceTimer = setTimeout(() => sincronizarFilaConHijas(tr, campo), 400);
-  });
-
-  // Envío inmediato al salir de la celda (evitando reenvío innecesario si ya está guardando)
-  conteoBody.addEventListener("blur", (e) => {
-    if (!e.target || e.target.getAttribute("contenteditable") !== "true") return;
-    const tr = e.target.parentElement;
-    const campo = e.target.dataset.field;
-    clearTimeout(tr._debounceTimer);
-    if (tr.dataset.syncPendiente === "true" && !tr._guardando) {
-      sincronizarFilaConHijas(tr, campo);
-    }
-  }, true);
 
   // Re-sincronizar automáticamente si vuelve el Wi-Fi o se desbloquea la tablet
   window.addEventListener("online", sincronizarPendientes);
