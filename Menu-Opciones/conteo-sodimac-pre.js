@@ -37,6 +37,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const confirmAcceptBtn = document.getElementById("confirmAcceptBtn");
 
 let loteActual = null;
+  let lotePromesaEnCurso = null;
   const STORAGE_KEY = `borrador_conteo_sodimac_${cliente.id}_${user?.email || "anon"}`;
   const TAB_ID = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const CHANNEL_NAME = `canal_conteo_sodimac_${cliente.id}_${user?.email || "anon"}`;
@@ -45,6 +46,21 @@ let loteActual = null;
   let guardadosActivos = 0;
   let sincronizandoLote = false;
 
+  async function asegurarLoteActual() {
+    if (loteActual) return loteActual;
+    if (!lotePromesaEnCurso) {
+      lotePromesaEnCurso = window.getOrCreateConteoLote({
+        clientId: cliente.id,
+        auditorEmail: user.email
+      }).then((lote) => {
+        loteActual = lote;
+        return lote;
+      }).finally(() => {
+        lotePromesaEnCurso = null;
+      });
+    }
+    return await lotePromesaEnCurso;
+  }
   // Protección contra apertura simultánea en dos pestañas con el mismo auditor
   if ("BroadcastChannel" in window) {
     const canalTab = new BroadcastChannel(CHANNEL_NAME);
@@ -132,8 +148,8 @@ async function cargarConteoExistente() {
     let datosNube = [];
     let nubeOk = false;
 
-    try {
-      loteActual = await window.getOrCreateConteoLote({ clientId: cliente.id, auditorEmail: user.email });
+try {
+      await asegurarLoteActual();
       datosNube = await window.getConteoAuditor({ clientId: cliente.id, auditorEmail: user.email });
       nubeOk = true;
     } catch (errorRed) {
@@ -798,13 +814,7 @@ async function cargarConteoExistente() {
     actualizarIndicador("Guardando...", "#b45309", "#fef3c7");
 
     try {
-      if (!loteActual) {
-        loteActual = await window.getOrCreateConteoLote({
-          clientId: cliente.id,
-          auditorEmail: user.email
-        });
-      }
-
+      await asegurarLoteActual();
       if (tr.dataset.id) {
         const payloadUpdate = {
           tienda: datos.tienda,
@@ -899,13 +909,7 @@ async function cargarConteoExistente() {
       guardadosActivos++;
       actualizarIndicador("Guardando bloque...", "#b45309", "#fef3c7");
       try {
-        if (!loteActual) {
-          loteActual = await window.getOrCreateConteoLote({
-            clientId: cliente.id,
-            auditorEmail: user.email
-          });
-        }
-
+        await asegurarLoteActual();
         const chunkSize = 500;
         for (let i = 0; i < nuevas.length; i += chunkSize) {
           const loteChunk = nuevas.slice(i, i + chunkSize);
