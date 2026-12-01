@@ -124,22 +124,39 @@ window.procesarCliente = async function (codigoCliente) {
   return data;
 };
 
-window.getReporteCliente = async function (clientId) {
-  const url = `${SUPABASE_URL}/rest/v1/reporte_items?select=*&client_id=eq.${clientId}&order=nro.asc`;
+async function fetchAllRest(baseUrl, errorMsg) {
+  const pageSize = 1000;
+  let from = 0;
+  let acumulado = [];
 
-  const response = await fetch(url, {
-    method: "GET",
-    headers: {
-      "apikey": SUPABASE_ANON_KEY,
-      "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
-    }
-  });
+  while (true) {
+    const to = from + pageSize - 1;
+    const response = await fetch(baseUrl, {
+      method: "GET",
+      headers: {
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`,
+        "Range": `${from}-${to}`
+      }
+    });
 
-  if (!response.ok) {
-    throw new Error("No se pudo cargar el reporte.");
+    if (response.status === 416) break;
+    if (!response.ok) throw new Error(errorMsg);
+
+    const bloque = await response.json();
+    acumulado = acumulado.concat(bloque);
+    if (bloque.length < pageSize) break;
+    from += pageSize;
   }
 
-  return await response.json();
+  return acumulado;
+}
+
+window.getReporteCliente = async function (clientId) {
+  return await fetchAllRest(
+    `${SUPABASE_URL}/rest/v1/reporte_items?select=*&client_id=eq.${clientId}&order=nro.asc`,
+    "No se pudo cargar el reporte."
+  );
 };
 
 window.desactivarQueryUploadsCliente = async function (clientId) {
@@ -350,23 +367,10 @@ window.getOrCreateConteoLote = async function ({ clientId, auditorEmail }) {
 
 window.getConteoAuditor = async function ({ clientId, auditorEmail }) {
   const auditor = encodeURIComponent(auditorEmail);
-
-  const response = await fetch(
+  return await fetchAllRest(
     `${SUPABASE_URL}/rest/v1/conteo_items?select=*&client_id=eq.${clientId}&auditor_email=eq.${auditor}&order=id.asc`,
-    {
-      method: "GET",
-      headers: {
-        "apikey": SUPABASE_ANON_KEY,
-        "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
-      }
-    }
+    "No se pudo cargar el conteo del auditor."
   );
-
-  if (!response.ok) {
-    throw new Error("No se pudo cargar el conteo del auditor.");
-  }
-
-  return await response.json();
 };
 
 window.guardarConteoAuditor = async function ({ clientId, auditorEmail, items }) {
@@ -455,21 +459,17 @@ window.finalizarConteoAuditor = async function ({ loteId }) {
 };
 
 window.getQueryItems = async function (clientId) {
-  const response = await fetch(
+  return await fetchAllRest(
     `${SUPABASE_URL}/rest/v1/query_items?select=*&client_id=eq.${clientId}&order=fila_excel.asc`,
-    { method: "GET", headers: { "apikey": SUPABASE_ANON_KEY, "Authorization": `Bearer ${SUPABASE_ANON_KEY}` } }
+    "No se pudo cargar el QUERY."
   );
-  if (!response.ok) throw new Error("No se pudo cargar el QUERY.");
-  return await response.json();
 };
 
 window.getConteoItems = async function (clientId) {
-  const response = await fetch(
+  return await fetchAllRest(
     `${SUPABASE_URL}/rest/v1/conteo_items?select=*&client_id=eq.${clientId}&order=id.asc`,
-    { method: "GET", headers: { "apikey": SUPABASE_ANON_KEY, "Authorization": `Bearer ${SUPABASE_ANON_KEY}` } }
+    "No se pudo cargar el CONTEO."
   );
-  if (!response.ok) throw new Error("No se pudo cargar el CONTEO.");
-  return await response.json();
 };
 
 window.actualizarQueryItem = async function (id, payload) {
