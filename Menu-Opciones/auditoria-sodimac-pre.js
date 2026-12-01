@@ -33,9 +33,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   const reporteBody = document.getElementById("reporteBody");
 
   let queryCargadoActual = false;
-  let reporteDescargado = false; // NUEVO: Candado de seguridad
+  let reporteDescargado = false; // Candado de seguridad: exige descargar antes de reiniciar
+  let procesandoEnCurso = false;
+  let reiniciandoEnCurso = false;
   let reporteActualEnMemoria = [];
-
   // Modales
   const loadingOverlay = document.getElementById("loadingOverlay");
   const loadingTitle = document.getElementById("loadingTitle");
@@ -206,35 +207,48 @@ btnRegistrarConteo.addEventListener("click", () => {
     btnForzarN1.style.display = "none";
   }
 
-  // --- BOTÓN REINICIAR (CON CANDADO DE SEGURIDAD) ---
+  // --- BOTÓN REINICIAR (CON CANDADO DE SEGURIDAD Y LIMPIEZA VERIFICADA) ---
   if (btnReiniciar) {
     btnReiniciar.addEventListener("click", async () => {
-      // 1. Validar el candado: Si la tabla ya fue procesada, exigir descarga previa
+      if (reiniciandoEnCurso || procesandoEnCurso) return;
+
+      // 1. Validar el candado: Si existe reporte procesado, exigir descarga previa
       if (reporteActualEnMemoria.length > 0 && !reporteDescargado) {
-        mostrarModal("Descarga Requerida", "Por seguridad, debes hacer clic en 'DESCARGAR' para guardar el reporte final antes de reiniciar el ciclo.", "error");
+        mostrarModal(
+          "Descarga Requerida",
+          "Por seguridad, debes hacer clic en 'DESCARGAR' para guardar el reporte final antes de reiniciar el ciclo.",
+          "error"
+        );
         return;
       }
 
       // 2. Pedir confirmación al usuario
       const confirmar = await mostrarConfirmacion(
         "¿Reiniciar ciclo de auditoría?",
-        "ATENCIÓN: Esto eliminará permanentemente TODOS los datos de Query, Conteo y Reportes de este cliente en Supabase. ¿Desea continuar?"
+        "ATENCIÓN: Esto eliminará permanentemente TODOS los datos de Query, Conteo y Reportes ÚNICAMENTE de este cliente Predistribuido en Supabase, dejando la interfaz de conteo en cero. ¿Desea continuar?"
       );
 
       if (!confirmar) return;
 
       // 3. Ejecutar el reinicio
+      reiniciandoEnCurso = true;
+      btnReiniciar.disabled = true;
+
       try {
-        mostrarLoading("Reiniciando", "Eliminando registros de Supabase...");
-        
+        mostrarLoading("Reiniciando", "Eliminando y verificando limpieza en Supabase...");
+
         await window.reiniciarCliente(cliente.id);
-        
-        // Limpiamos memoria del navegador
+
+        // Limpiamos todas las memorias locales del cliente
         reporteActualEnMemoria = [];
         queryCargadoActual = false;
-        reporteDescargado = false; // Reiniciamos el candado
+        reporteDescargado = false;
+        estadoFiltro.prioridad = false;
+        estadoFiltro.diferencia = null;
         localStorage.removeItem(`reportePredi_${cliente.id}`);
-        
+        localStorage.removeItem(`reporte_sodimac_${cliente.id}`);
+        sessionStorage.removeItem("autoProcesarSodimacPre");
+
         await cargarEstado();
         renderizarReporteDinamico();
         ocultarLoading();
@@ -245,34 +259,46 @@ btnRegistrarConteo.addEventListener("click", () => {
           if (rol === "SUPERADMIN") cargarLogsCliente();
         }
 
-        mostrarModal("Reinicio Completo", "Se ha limpiado toda la data del cliente.", "success");
+        mostrarModal(
+          "Reinicio Completo",
+          "Se eliminaron todos los registros de este cliente Predistribuido. El ciclo inicia desde cero y los auditores verán su pantalla de conteo limpia.",
+          "success"
+        );
       } catch (error) {
         console.error(error);
         ocultarLoading();
         mostrarModal("Error", "No se pudo reiniciar el cliente: " + error.message, "error");
+      } finally {
+        reiniciandoEnCurso = false;
+        btnReiniciar.disabled = false;
       }
     });
   }
 
 btnProcesar.addEventListener("click", async () => {
-    if (btnProcesar.disabled) return;
+    if (btnProcesar.disabled || procesandoEnCurso || reiniciandoEnCurso) return;
 
+    procesandoEnCurso = true;
     try {
       btnProcesar.disabled = true;
       mostrarLoading("Procesando...", "Obteniendo datos y cruzando información...");
 
-      const queryData = await window.getQueryItems(cliente.id);
-      const conteoData = await window.getConteoItems(cliente.id);
-      
-      let maestraData = [];
-      if (window.supabase) {
-        const { data } = await window.supabase.from('maestra_sku').select('*');
-        if (data) maestraData = data;
-      } else if (typeof window.getMaestraSku === "function") {
-        maestraData = await window.getMaestraSku();
-      }
+      // Conservamos comentarios previos por LPN|SKU para no perderlos al re-procesar
+      const comentariosPrevios = new Map();
+      reporteActualEnMemoria.forEach(prev => {
+        if (prev.comentario) {
+          comentariosPrevios.set(`${String(prev.lpn || "").trim()}|${String(prev.sku || "").trim()}`, prev.comentario);
+        }
+      });
+
+      const [queryDataRaw, conteoData, maestraData] = await Promise.all([
+        window.getQueryItems(cliente.id),
+        window.getConteoItems(cliente.id),
+        window.getMaestraSku()
+      ]);
 
       const limpiar = (str) => String(str || "").replace(/^0+/, "").trim();
+      const esCodigoValido = (v) => v && v !== "AGREGAR EN BD";
 
       const dictMaestra = new Map();
       maestraData.forEach(m => {
@@ -280,18 +306,41 @@ btnProcesar.addEventListener("click", async () => {
         if (clave) dictMaestra.set(clave, m);
       });
 
+      // Consolidar Query por LPN + SKU (protege también si se editaron filas en Editar Datos)
+      const queryAgrupadoMap = new Map();
+      queryDataRaw.forEach(q => {
+        const lpn = String(q.columna_e || "").trim();
+        const snRaw = String(q.sku || "").trim();
+        const keyQS = `${limpiar(lpn)}|${limpiar(snRaw)}`;
+        const qty = Number(q.cantidad) || 0;
+
+        if (queryAgrupadoMap.has(keyQS)) {
+          queryAgrupadoMap.get(keyQS).cantidad += qty;
+        } else {
+          queryAgrupadoMap.set(keyQS, {
+            id: q.id,
+            columna_e: lpn,
+            sku: snRaw,
+            descripcion: q.descripcion || "",
+            um: q.um || "",
+            cantidad: qty
+          });
+        }
+      });
+
+      const queryData = Array.from(queryAgrupadoMap.values());
+
       let reporte = queryData.map(q => {
         const lpn = String(q.columna_e || "").trim();
-        const snRaw = String(q.sku || "");
+        const snRaw = String(q.sku || "").trim();
         const snLimpio = limpiar(snRaw);
         const qty = Number(q.cantidad) || 0;
         const um = String(q.um || "").trim().toUpperCase();
 
-const m = dictMaestra.get(snLimpio) || {};
+        const m = dictMaestra.get(snLimpio) || {};
         let um_min = "N2";
         if (["EACH", "UN", "PZA", "UNIDAD", "CJ", "PCS"].includes(um)) um_min = "N1";
 
-        // ¡NUEVO! Calculamos el PLAN exacto aquí para blindarlo en la base de datos
         let vInner = Number(m.valor_inner) || 1;
         let vEan14 = Number(m.valor_ean_14) || 1;
         let planCalculado = 0;
@@ -303,7 +352,7 @@ const m = dictMaestra.get(snLimpio) || {};
         return {
           id_query: q.id,
           lpn: lpn,
-          sku: snRaw, 
+          sku: snRaw,
           descripcion: m.descripcion || q.descripcion || "",
           um: um,
           cantidad: qty,
@@ -314,10 +363,11 @@ const m = dictMaestra.get(snLimpio) || {};
           ean_14: m.ean_14 || "AGREGAR EN BD",
           valor_ean_14: m.valor_ean_14 || 1,
           um_min: um_min,
-          plan: planCalculado, // GUARDADO BLINDADO
+          plan: planCalculado,
           real: 0,
           paleta: "",
-          comentario: "",
+          paletasSet: new Set(),
+          comentario: comentariosPrevios.get(`${lpn}|${snRaw}`) || "",
           comentario_2: "",
           key: lpn.length > 10 ? lpn.slice(-10) : lpn,
           condicion: ""
@@ -330,52 +380,65 @@ const m = dictMaestra.get(snLimpio) || {};
         if (conteoKeys[r.key] > 1) r.condicion = "PRIORIDAD AUDITAR";
       });
 
+      // Consolidación multi-auditor por LPN + código escaneado
+      const filasSoloEanSinLpn = new Set();
+
       conteoData.forEach(c => {
         const cEanLimpio = limpiar(c.ean);
-        const cLpn = String(c.tienda || "").trim(); 
-        const cQty = Number(c.cantidad) || 1;
-        const cPaleta = String(c.bulto || "").trim(); 
+        if (!cEanLimpio) return;
+
+        const cLpnLimpio = limpiar(c.tienda);
+        const cQty = (c.cantidad === null || c.cantidad === undefined || c.cantidad === "")
+          ? 1
+          : (Number.isFinite(Number(c.cantidad)) ? Number(c.cantidad) : 0);
+        const cPaleta = String(c.bulto || "").trim();
 
         let encontrado = false;
-        let matchSoloEan = false;
+        let indicesMatchSoloEan = [];
 
-        for (let r of reporte) {
-          const e13Limpio = limpiar(r.ean_13);
-          const eInLimpio = limpiar(r.inner_code);
-          const e14Limpio = limpiar(r.ean_14);
-          const skuLimpio = limpiar(r.sku); // EXTRA: También buscamos por si escaneó el SKU
+        for (let idx = 0; idx < reporte.length; idx++) {
+          const r = reporte[idx];
+          const e13Limpio = esCodigoValido(r.ean_13) ? limpiar(r.ean_13) : "";
+          const eInLimpio = esCodigoValido(r.inner_code) ? limpiar(r.inner_code) : "";
+          const e14Limpio = esCodigoValido(r.ean_14) ? limpiar(r.ean_14) : "";
+          const skuLimpio = limpiar(r.sku);
 
-          // MATCH EXTREMO: Busca por EAN13, Inner, EAN14, ¡o incluso el propio SKU!
-          if (cEanLimpio === e13Limpio || cEanLimpio === eInLimpio || cEanLimpio === e14Limpio || cEanLimpio === skuLimpio) {
-            
+          const coincideCodigo =
+            (e13Limpio && cEanLimpio === e13Limpio) ||
+            (eInLimpio && cEanLimpio === eInLimpio) ||
+            (e14Limpio && cEanLimpio === e14Limpio) ||
+            (skuLimpio && cEanLimpio === skuLimpio);
+
+          if (coincideCodigo) {
             let factor = 1;
-            if (cEanLimpio === e13Limpio) factor = Number(r.valor_ean_13) || 1;
-            else if (cEanLimpio === eInLimpio) factor = Number(r.valor_inner) || 1;
-            else if (cEanLimpio === e14Limpio) factor = Number(r.valor_ean_14) || 1;
-            // Si cEanLimpio === skuLimpio, el factor se queda en 1
+            if (e13Limpio && cEanLimpio === e13Limpio) factor = Number(r.valor_ean_13) || 1;
+            else if (eInLimpio && cEanLimpio === eInLimpio) factor = Number(r.valor_inner) || 1;
+            else if (e14Limpio && cEanLimpio === e14Limpio) factor = Number(r.valor_ean_14) || 1;
 
-            // MATCH LPN BLINDADO (Compara limpiando ceros y espacios de ambos lados)
-            if (limpiar(cLpn) === limpiar(r.lpn)) {
-              r.real += (cQty * factor); 
-              
-              if (!r.paleta.includes(cPaleta)) {
-                r.paleta = r.paleta ? r.paleta + ", " + cPaleta : cPaleta;
-              }
+            if (cLpnLimpio && cLpnLimpio === limpiar(r.lpn)) {
+              r.real += (cQty * factor);
+              if (cPaleta) r.paletasSet.add(cPaleta);
               encontrado = true;
               break;
             } else {
-              matchSoloEan = true; 
+              indicesMatchSoloEan.push(idx);
             }
           }
         }
 
-        if (!encontrado && matchSoloEan) {
-          for (let r of reporte) {
-            if (cEanLimpio === limpiar(r.ean_13) || cEanLimpio === limpiar(r.inner_code) || cEanLimpio === limpiar(r.ean_14) || cEanLimpio === limpiar(r.sku)) {
-              if (!r.paleta) r.paleta = "LPN NO COINCIDE";
-            }
-          }
+        if (!encontrado && indicesMatchSoloEan.length === 1) {
+          filasSoloEanSinLpn.add(indicesMatchSoloEan[0]);
         }
+      });
+
+      // Asignamos paletas limpias sin duplicados parciales y marcamos LPN NO COINCIDE solo si no hubo conteo válido
+      reporte.forEach((r, idx) => {
+        if (r.paletasSet.size > 0) {
+          r.paleta = Array.from(r.paletasSet).join(", ");
+        } else if (filasSoloEanSinLpn.has(idx)) {
+          r.paleta = "LPN NO COINCIDE";
+        }
+        delete r.paletasSet;
       });
 
       // --- ESCÁNER INTELIGENTE DE INTRUSOS, CRUCES INVÁLIDOS Y SOBRANTES REALES ---
@@ -384,8 +447,6 @@ const m = dictMaestra.get(snLimpio) || {};
       const validEans = new Set();
       const validLpns = new Set();
       const validPairs = new Set();
-
-      const esCodigoValido = (v) => v && v !== "AGREGAR EN BD";
 
       reporte.forEach(r => {
         const lpnLimpio = limpiar(r.lpn);
@@ -400,7 +461,6 @@ const m = dictMaestra.get(snLimpio) || {};
         });
       });
 
-      // Evaluamos cada registro real del conteo
       conteoData.forEach(c => {
         const eanLimpio = limpiar(c.ean);
         const lpnLimpio = limpiar(c.tienda);
@@ -412,22 +472,21 @@ const m = dictMaestra.get(snLimpio) || {};
         if (eanInvalido || lpnInvalido) {
           intrusosDetectados++;
         } else if (eanLimpio !== "" && validPairs.size > 0) {
-          // Ambos existen por separado, pero falta LPN o la combinación LPN + EAN no existe en el Query
           if (!lpnLimpio || !validPairs.has(`${lpnLimpio}|${eanLimpio}`)) {
             crucesInvalidos++;
           }
         }
       });
 
-      // Sobrantes reales únicamente (Real > Plan), sin mezclar "LPN NO COINCIDE"
       let sobrantesEnReporte = reporte.filter(r => calcularDiferenciaPredistribuido(r) > 0).length;
       let totalAlertas = intrusosDetectados + crucesInvalidos + sobrantesEnReporte;
-      // Guarda en memoria persistente local
+
+      // Nuevo procesamiento exige nueva descarga antes de reiniciar
+      reporteDescargado = false;
       reporteActualEnMemoria = reporte;
       localStorage.setItem(`reportePredi_${cliente.id}`, JSON.stringify(reporte));
-      
-      // SUBIR A LA NUBE: Mapeamos los datos para la tabla genérica de Supabase
-actualizarLoading("Guardando en la nube...");
+
+      actualizarLoading("Guardando en la nube...");
       const payloadDB = reporte.map((r, i) => ({
         client_id: cliente.id,
         nro: i + 1,
@@ -435,7 +494,7 @@ actualizarLoading("Guardando en la nube...");
         sku: r.sku,
         descripcion: r.descripcion,
         um: r.um,
-        cantidad: Number(r.cantidad) || 0, // Forzamos número
+        cantidad: Number(r.cantidad) || 0,
         ean_13: r.ean_13,
         valor_ean_13: r.valor_ean_13,
         inner_code: r.inner_code,
@@ -443,17 +502,16 @@ actualizarLoading("Guardando en la nube...");
         ean_14: r.ean_14,
         valor_ean_14: r.valor_ean_14,
         um_min: r.um_min,
-        plan: Number(r.plan) || 0,         // Forzamos número
+        plan: Number(r.plan) || 0,
         real: Number(r.real) || 0,
-        ubicacion: r.paleta,      
-        comentario: r.condicion,  
-        comentario_2: r.comentario || "" 
+        ubicacion: r.paleta,
+        comentario: r.condicion,
+        comentario_2: r.comentario || ""
       }));
       await window.guardarReporteJS(cliente.id, payloadDB);
 
-      renderizarReporteDinamico(); 
+      renderizarReporteDinamico();
 
-      // Auditoría
       if (typeof window.registrarLog === "function") {
         await window.registrarLog(`CLIENTE_${cliente.id}`, 'PROCESAR', user?.nombre || user?.email || 'Desconocido');
         if (rol === "SUPERADMIN") cargarLogsCliente();
@@ -461,17 +519,16 @@ actualizarLoading("Guardando en la nube...");
 
       ocultarLoading();
 
-      // 3. VENTANA EMERGENTE DINÁMICA
       if (totalAlertas > 0) {
         mostrarModal(
           "Atención: Revisión Sugerida",
-          `El cruce finalizó, pero se detectaron ${intrusosDetectados} códigos intrusos (LPN o EAN inexistentes), ${crucesInvalidos} cruces LPN/EAN que no coinciden y ${sobrantesEnReporte} sobrantes reales. Ve a "Editar Datos" para revisarlos.`,
+          `El cruce finalizó (${conteoData.length} registros de conteo consolidados), pero se detectaron ${intrusosDetectados} códigos intrusos (LPN o EAN inexistentes), ${crucesInvalidos} cruces LPN/EAN que no coinciden y ${sobrantesEnReporte} sobrantes reales. Ve a "Editar Datos" para revisarlos.`,
           "error"
         );
       } else {
         mostrarModal(
           "Proceso terminado",
-          "El reporte fue cruzado matemáticamente con éxito sin detectar sobrantes, cruces inválidos ni intrusos.",
+          `El reporte fue cruzado matemáticamente con éxito (${conteoData.length} registros de conteo consolidados) sin detectar sobrantes, cruces inválidos ni intrusos.`,
           "success"
         );
       }
@@ -480,6 +537,7 @@ actualizarLoading("Guardando en la nube...");
       ocultarLoading();
       mostrarModal("Error", "Ocurrió un problema: " + error.message, "error");
     } finally {
+      procesandoEnCurso = false;
       btnProcesar.disabled = false;
     }
   });
@@ -983,17 +1041,33 @@ if (puedeEditar) {
     });
   }
 
-  // --- BOTÓN DESCARGAR (EXCEL) PARA PREDISTRIBUIDO ---
+  // --- BOTÓN DESCARGAR (EXCEL COMPLETO SIN OMISIÓN POR FILTROS) ---
   if (btnDescargar) {
     btnDescargar.addEventListener("click", async () => {
+      if (procesandoEnCurso || reiniciandoEnCurso) return;
+
+      if (!reporteActualEnMemoria || reporteActualEnMemoria.length === 0) {
+        mostrarModal(
+          "Sin reporte procesado",
+          "Primero debes ejecutar 'PROCESAR' para generar el reporte antes de descargar.",
+          "error"
+        );
+        return;
+      }
+
+      btnDescargar.disabled = true;
       try {
-        mostrarLoading("Generando Excel", "Compilando hojas...");
+        mostrarLoading("Generando Excel", "Compilando hojas completas...");
 
         const wb = XLSX.utils.book_new();
 
-        const dataQuery = await window.getQueryItems(cliente.id);
+        const [dataQuery, dataConteo] = await Promise.all([
+          window.getQueryItems(cliente.id),
+          window.getConteoItems(cliente.id)
+        ]);
+
         const wsQuery = XLSX.utils.json_to_sheet(dataQuery.map(q => ({
-          "LPN": String(q.columna_e || ""), 
+          "LPN": String(q.columna_e || ""),
           "SKU (SN)": String(q.sku || ""),
           "Descripción": q.descripcion || "",
           "UM": q.um || "",
@@ -1001,19 +1075,54 @@ if (puedeEditar) {
         })));
         XLSX.utils.book_append_sheet(wb, wsQuery, "QUERY");
 
-        const dataConteo = await window.getConteoItems(cliente.id);
         const wsConteo = XLSX.utils.json_to_sheet(dataConteo.map(c => ({
           "Auditor": c.auditor_email || "",
           "Paleta": String(c.bulto || ""),
-          "LPN": String(c.tienda || ""), 
+          "LPN": String(c.tienda || ""),
           "EAN": String(c.ean || ""),
           "Cantidad": Number(c.cantidad) || 0
         })));
         XLSX.utils.book_append_sheet(wb, wsConteo, "CONTEO");
 
-        const tablaHtml = document.querySelector(".tabla-scroll table");
-        // sheetJS lee el atributo t="s" que agregamos en el HTML para forzar texto puro
-        const wsReporte = XLSX.utils.table_to_sheet(tablaHtml, { raw: false }); 
+        // Construimos la hoja Reporte desde reporteActualEnMemoria (100% de filas, sin importar filtros en pantalla)
+        const filasExcelReporte = reporteActualEnMemoria.map(r => {
+          const valPlan = Number(r.plan) || 0;
+          const valReal = Number(r.real) || 0;
+          const valDif = calcularDiferenciaPredistribuido(r);
+          return {
+            "LPN": String(r.lpn || ""),
+            "SKU (SN)": String(r.sku || ""),
+            "Descripción": String(r.descripcion || ""),
+            "UM": String(r.um || ""),
+            "Cant. Predist": Number(r.cantidad) || 0,
+            "EAN13": String(r.ean_13 || ""),
+            "Val. E13": Number(r.valor_ean_13) || 1,
+            "Inner": String(r.inner_code || ""),
+            "Val. Inner": Number(r.valor_inner) || 1,
+            "EAN14": String(r.ean_14 || ""),
+            "Val. E14": Number(r.valor_ean_14) || 1,
+            "UM Min": String(r.um_min || "N1"),
+            "Plan": valPlan,
+            "Real": valReal,
+            "Paleta": String(r.paleta || ""),
+            "Diferencia": valDif,
+            "Comentario": String(r.comentario || ""),
+            "Comentario 2": String(r.comentario_2 || ""),
+            "Key": String(r.key || ""),
+            "Condición": String(r.condicion || "")
+          };
+        });
+
+        const wsReporte = XLSX.utils.json_to_sheet(filasExcelReporte);
+        // Forzar tipo texto ("s") en columnas de códigos largos para evitar notación científica en Excel
+        const colsTexto = [0, 1, 5, 7, 9, 14, 18, 19];
+        const rango = XLSX.utils.decode_range(wsReporte["!ref"] || "A1:T1");
+        for (let R = 1; R <= rango.e.r; R++) {
+          colsTexto.forEach(C => {
+            const addr = XLSX.utils.encode_cell({ r: R, c: C });
+            if (wsReporte[addr]) wsReporte[addr].t = "s";
+          });
+        }
         XLSX.utils.book_append_sheet(wb, wsReporte, "Reporte");
 
         const hoy = new Date();
@@ -1021,9 +1130,9 @@ if (puedeEditar) {
         const mes = String(hoy.getMonth() + 1).padStart(2, '0');
         const nombreArchivo = `${dia}-${mes} Reporte Predistribuido ${cliente.nombre}.xlsx`;
 
-XLSX.writeFile(wb, nombreArchivo);
-        reporteDescargado = true; // Permite el botón Reiniciar
-        renderizarReporteDinamico(); // Bloquea los comentarios del auditor en tiempo real
+        XLSX.writeFile(wb, nombreArchivo);
+        reporteDescargado = true; // Habilita el botón Reiniciar
+        aplicarFiltrosMultiples(); // Mantiene la vista actual y bloquea comentarios del auditor
         ocultarLoading();
 
         if (typeof window.registrarLog === "function") {
@@ -1034,6 +1143,8 @@ XLSX.writeFile(wb, nombreArchivo);
         console.error(error);
         ocultarLoading();
         mostrarModal("Error", "No se pudo generar el Excel: " + error.message, "error");
+      } finally {
+        btnDescargar.disabled = false;
       }
     });
   }
