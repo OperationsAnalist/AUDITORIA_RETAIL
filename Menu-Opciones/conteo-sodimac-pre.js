@@ -231,7 +231,8 @@ try {
       agregarFilas(50);
     }
 
-   ocultarLoading();
+    actualizarContadorLpnsUnicos();
+    ocultarLoading();
     enfocarSiguienteEANVacio();
 
     if (nubeOk) {
@@ -693,6 +694,23 @@ try {
   }
 
 // --- AUTOGUARDADO FILA POR FILA EN SUPABASE + RESPALDO LOCAL ---
+  function actualizarContadorLpnsUnicos() {
+    const el = document.getElementById("contadorLpnsUnicos");
+    if (!el) return;
+
+    const lpnsUnicos = new Set();
+    const celdasLpn = conteoBody.querySelectorAll('[data-field="lpn"]');
+
+    celdasLpn.forEach((td) => {
+      const val = limpiarTexto(td.textContent).toUpperCase();
+      if (val !== "") {
+        lpnsUnicos.add(val);
+      }
+    });
+
+    el.textContent = `LPNs ÚNICOS = ${lpnsUnicos.size}`;
+  }
+
   function actualizarIndicador(texto, color = "#16a34a", fondo = "#dcfce7") {
     const el = document.getElementById("indicadorAutoguardado");
     if (el) {
@@ -764,6 +782,8 @@ try {
     } else {
       localStorage.removeItem(STORAGE_KEY);
     }
+
+    actualizarContadorLpnsUnicos();
   }
 
   function obtenerFilasHijasAfectadas(trPadre, campo) {
