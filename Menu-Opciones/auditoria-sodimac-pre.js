@@ -77,9 +77,13 @@ inputQueryExcel.addEventListener("change", async (e) => {
 
 try {
       btnCargarQuery.disabled = true;
-      localStorage.removeItem(`reportePredi_${cliente.id}`); // LÍNEA NUEVA: Limpia la memoria
+      reporteActualEnMemoria = [];
+      reporteDescargado = false;
+      estadoFiltro.prioridad = false;
+      estadoFiltro.diferencia = null;
+      localStorage.removeItem(`reportePredi_${cliente.id}`);
+      localStorage.removeItem(`reporte_sodimac_${cliente.id}`);
       mostrarLoading("Cargando QUERY Predistribuido", "Leyendo archivo...");
-
       // 1. Leer y agrupar con la lógica de la Macro VBA
       const registros = await leerExcelQuerySodimac(archivo);
 
