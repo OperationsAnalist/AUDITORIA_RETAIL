@@ -330,8 +330,26 @@ body {
 .btn-guardar:hover { background: #1e293b; }
 
 /* --- BLINDAJE VISUAL DE AUTOGUARDADO Y FILAS PROTEGIDAS --- */
-.badge-sync {
+.badges-estado-box {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.badge-lpn-counter {
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 900;
+  background: #eff6ff;
+  color: #0f4c81;
+  border: 1px solid #bfdbfe;
+  letter-spacing: 0.3px;
+}
+
+.badge-sync {
   padding: 8px 14px;
   border-radius: 999px;
   font-size: 13px;
