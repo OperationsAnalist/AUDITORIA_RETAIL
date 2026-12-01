@@ -458,7 +458,7 @@ window.finalizarConteoAuditor = async function ({ loteId }) {
 
 window.getQueryItems = async function (clientId) {
   return await fetchAllRest(
-    `${SUPABASE_URL}/rest/v1/query_items?select=*&client_id=eq.${clientId}&order=fila_excel.asc`,
+    `${SUPABASE_URL}/rest/v1/query_items?select=*&client_id=eq.${clientId}&order=fila_excel.asc,id.asc`,
     "No se pudo cargar el QUERY."
   );
 };
@@ -540,7 +540,7 @@ window.reiniciarCliente = async function (clientId) {
   // --- LAS 3 NUEVAS FUNCIONES DE DATA MAESTRA ---
 window.getMaestraSku = async function () {
   return await fetchAllRest(
-    `${SUPABASE_URL}/rest/v1/maestra_sku?select=*&order=stock_number.asc`,
+    `${SUPABASE_URL}/rest/v1/maestra_sku?select=*&order=stock_number.asc,id.asc`,
     "Error al cargar la Data Maestra."
   );
 };
