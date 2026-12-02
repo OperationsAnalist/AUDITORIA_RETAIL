@@ -27,6 +27,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   const btnProcesar = document.getElementById("btnProcesar");
   const btnDescargar = document.getElementById("btnDescargar");
   const btnReiniciar = document.getElementById("btnReiniciar");
+  const btnEnVivo = document.getElementById("btnEnVivo");
   const btnIrEditarDatos = document.getElementById("btnIrEditarDatos");
   const btnForzarN1 = document.getElementById("btnForzarN1");
   const inputQueryExcel = document.getElementById("inputQueryExcel");
@@ -195,6 +196,23 @@ btnRegistrarConteo.addEventListener("click", () => {
 
   
 // --- NUEVOS EVENTOS PARA PREDISTRIBUIDO ---
+  if (btnEnVivo) {
+    btnEnVivo.addEventListener("click", () => {
+      const nombreNorm = String(user?.nombre || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+
+      if (nombreNorm !== "celis carhuaricra, jean marco") {
+        mostrarModal("Acceso denegado", "Solo el supervisor autorizado puede ingresar al monitor en vivo.", "error");
+        return;
+      }
+      window.location.href = "./conteo-vivo-pre.html";
+    });
+  }
+
   if (btnIrEditarDatos) {
     btnIrEditarDatos.addEventListener("click", () => {
       // 1. Validamos que el Query ya esté cargado antes de dejarlo editar
@@ -623,6 +641,15 @@ btnProcesar.addEventListener("click", async () => {
     if (btnIrEditarDatos) btnIrEditarDatos.style.display = "none";
     if (btnForzarN1) btnForzarN1.style.display = "none";
 
+    if (btnEnVivo) {
+      const nombreNorm = String(user?.nombre || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      btnEnVivo.style.display = (nombreNorm === "celis carhuaricra, jean marco") ? "inline-flex" : "none";
+    }
     if (rol === "SUPERADMIN") {
       if (btnCargarQuery) btnCargarQuery.style.display = "inline-flex";
       if (btnRegistrarConteo) btnRegistrarConteo.style.display = "inline-flex";
