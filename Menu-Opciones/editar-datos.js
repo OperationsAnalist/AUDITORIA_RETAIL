@@ -220,7 +220,7 @@ const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
     let titleCant = "";
     let colorBordeFila = "";
 
-    // 1. Detectar EAN intruso -> Rojo Carmesí
+    // 1. Detectar EAN intruso -> Rojo Intenso
     if (validEansGlobal.size > 0 && eanLimpio !== "" && !validEansGlobal.has(eanLimpio)) {
       classEan = "celda-alerta-ean";
       titleEan = "EAN NO EXISTE: Este código EAN/SKU no figura en el Query.";
@@ -228,14 +228,14 @@ const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
     }
 
     if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
-      // 2. Detectar LPN intruso -> Naranja Intenso
+      // 2. Detectar LPN intruso -> Azul Cobalto
       if (validLpnsGlobal.size > 0 && lpnLimpio !== "" && !validLpnsGlobal.has(lpnLimpio)) {
         classLpn = "celda-alerta-lpn";
         titleLpn = "LPN NO EXISTE: Este LPN no figura en el Query.";
-        if (!colorBordeFila) colorBordeFila = "#ea580c";
+        if (!colorBordeFila) colorBordeFila = "#2563eb";
       }
 
-      // 3. Detectar cruce LPN + EAN inválido -> Magenta
+      // 3. Detectar cruce LPN + EAN inválido -> Verde Esmeralda
       if (validPairsGlobal.size > 0 && eanLimpio !== "" && !classEan && !classLpn) {
         const pairKey = `${lpnLimpio}|${eanLimpio}`;
         if (!lpnLimpio || !validPairsGlobal.has(pairKey)) {
@@ -245,17 +245,17 @@ const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
             ? "CRUCE LPN+EAN: Falta ingresar el LPN para este EAN."
             : "CRUCE LPN+EAN: Este EAN no pertenece a este LPN en el Query.";
           titleEan = titleLpn;
-          if (!colorBordeFila) colorBordeFila = "#db2777";
+          if (!colorBordeFila) colorBordeFila = "#059669";
         }
       }
 
-      // 4. Detectar sobrante real (Real > Plan) -> Turquesa / Cian
+      // 4. Detectar sobrante real (Real > Plan) -> Violeta / Morado
       if (sobrantesPairsGlobal.size > 0 && lpnLimpio !== "" && eanLimpio !== "") {
         const pairKey = `${lpnLimpio}|${eanLimpio}`;
         if (sobrantesPairsGlobal.has(pairKey)) {
           classCant = "celda-alerta-sobrante";
           titleCant = "SOBRANTE: La cantidad contada supera el Plan del Query.";
-          if (!colorBordeFila) colorBordeFila = "#0891b2";
+          if (!colorBordeFila) colorBordeFila = "#7c3aed";
         }
       }
 
