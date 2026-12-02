@@ -470,6 +470,13 @@ window.getConteoItems = async function (clientId) {
   );
 };
 
+window.getConteoLotesCliente = async function (clientId) {
+  return await fetchAllRest(
+    `${SUPABASE_URL}/rest/v1/conteo_lotes?select=*&client_id=eq.${clientId}&order=id.desc`,
+    "No se pudieron cargar los lotes de conteo."
+  );
+};
+
 window.actualizarQueryItem = async function (id, payload) {
   const response = await fetch(`${SUPABASE_URL}/rest/v1/query_items?id=eq.${id}`, {
     method: "PATCH",
