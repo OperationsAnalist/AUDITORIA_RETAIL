@@ -36,8 +36,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   const chkAutoScroll = document.getElementById("chkAutoScroll");
   const loadingOverlay = document.getElementById("loadingOverlay");
 
+  // CONFIGURACIÓN DE ACTIVIDAD EN VIVO (Si supera este tiempo sin registrar, pasa a OFFLINE)
+  const TIEMPO_LIMITE_ONLINE_SEGUNDOS = 120; // 2 minutos
+
   // ESTADO EN MEMORIA
   const cacheNombresAuditores = new Map();
+  const cacheActividadLocal = new Map(); // email -> timestamp ms de última edición detectada en vivo
   const snapshotFilasPrevias = new Map(); // id -> { bulto, tienda, ean, cantidad }
   let primeraCargaCompleta = false;
   let sincronizando = false;
@@ -45,6 +49,27 @@ document.addEventListener("DOMContentLoaded", async () => {
   let canalRealtime = null;
   let pollingInterval = null;
 
+  function obtenerTimestampRegistroMs(item) {
+    const raw = item?.updated_at || item?.created_at || item?.fecha || null;
+    if (!raw) return 0;
+    const ms = new Date(raw).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+  }
+
+  function formatearFechaHoraCorta(ms) {
+    if (!ms || !Number.isFinite(ms) || ms <= 0) return "Sin registros";
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return "Sin registros";
+
+    const dd = String(d.getDate()).padStart(2, "0");
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const aa = String(d.getFullYear()).slice(-2);
+    const hh = String(d.getHours()).padStart(2, "0");
+    const min = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+
+    return `${dd}/${mm}/${aa} ${hh}:${min}:${ss}`;
+  }
   // CABECERA
   if (clienteLogo) {
     clienteLogo.src = !cliente.logo_url
@@ -143,7 +168,8 @@ document.addEventListener("DOMContentLoaded", async () => {
             email,
             estado: String(lote.estado || "ABIERTO").toUpperCase(),
             items: [],
-            ultimoId: 0
+            ultimoId: 0,
+            ultimoRegistroMs: 0
           });
         } else if (String(lote.estado || "").toUpperCase() === "ABIERTO") {
           mapaAuditores.get(k).estado = "ABIERTO";
@@ -159,29 +185,51 @@ document.addEventListener("DOMContentLoaded", async () => {
             email,
             estado: "ABIERTO",
             items: [],
-            ultimoId: 0
+            ultimoId: 0,
+            ultimoRegistroMs: 0
           });
         }
         const grupo = mapaAuditores.get(k);
         grupo.items.push(item);
         if (Number(item.id) > grupo.ultimoId) grupo.ultimoId = Number(item.id);
+
+        const tsItem = obtenerTimestampRegistroMs(item);
+        if (tsItem > grupo.ultimoRegistroMs) {
+          grupo.ultimoRegistroMs = tsItem;
+        }
       });
 
-      // Resolver nombres completos en paralelo
+      const ahoraMs = Date.now();
+      const limiteMs = TIEMPO_LIMITE_ONLINE_SEGUNDOS * 1000;
+
+      // Resolver nombres completos y determinar estado ONLINE / OFFLINE
       const grupos = Array.from(mapaAuditores.values());
       await Promise.all(
         grupos.map(async (g) => {
+          const k = g.email.toLowerCase();
+          const tsLocal = cacheActividadLocal.get(k) || 0;
+          if (tsLocal > g.ultimoRegistroMs) {
+            g.ultimoRegistroMs = tsLocal;
+          }
+
+          g.estaOnline =
+            g.estado === "ABIERTO" &&
+            g.ultimoRegistroMs > 0 &&
+            (ahoraMs - g.ultimoRegistroMs) <= limiteMs;
+
           g.nombreCompleto = await obtenerNombreAuditor(g.email);
         })
       );
 
-      // Ordenar: primero los activos EN VIVO, luego por actividad más reciente
+      // Ordenar: primero los ONLINE activos, luego por última actividad más reciente
       grupos.sort((a, b) => {
-        if (a.estado === "ABIERTO" && b.estado !== "ABIERTO") return -1;
-        if (a.estado !== "ABIERTO" && b.estado === "ABIERTO") return 1;
+        if (a.estaOnline && !b.estaOnline) return -1;
+        if (!a.estaOnline && b.estaOnline) return 1;
+        if (b.ultimoRegistroMs !== a.ultimoRegistroMs) {
+          return b.ultimoRegistroMs - a.ultimoRegistroMs;
+        }
         return b.ultimoId - a.ultimoId;
       });
-
       renderizarBloquesAuditores(grupos, items || []);
       primeraCargaCompleta = true;
       actualizarEstadoConexion(`● En vivo • ${horaActual()}`, true);
@@ -242,10 +290,16 @@ document.addEventListener("DOMContentLoaded", async () => {
               <h2 class="auditor-nombre"></h2>
               <span class="auditor-email"></span>
             </div>
-            <div class="auditor-badges">
-              <span class="badge-auditor-stat stat-items">ITEMS = 0</span>
-              <span class="badge-auditor-stat stat-lpns">LPNs ÚNICOS = 0</span>
-              <span class="badge-estado-lote"></span>
+            <div class="auditor-header-right">
+              <div class="ultimo-registro-box">
+                <span>HORA ULTIMO REGISTRO =</span>
+                <strong class="val-ultimo-registro">Sin registros</strong>
+              </div>
+              <div class="auditor-badges">
+                <span class="badge-auditor-stat stat-items">ITEMS = 0</span>
+                <span class="badge-auditor-stat stat-lpns">LPNs ÚNICOS = 0</span>
+                <span class="badge-estado-lote badge-estado-offline">● OFFLINE</span>
+              </div>
             </div>
           </header>
           <div class="tabla-scroll-bloque">
@@ -269,6 +323,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       // Actualizar cabecera del bloque
       blockEl.querySelector(".auditor-nombre").textContent = grupo.nombreCompleto;
       blockEl.querySelector(".auditor-email").textContent = grupo.email;
+      blockEl.querySelector(".val-ultimo-registro").textContent = formatearFechaHoraCorta(grupo.ultimoRegistroMs);
 
       const lpnsAuditor = new Set();
       grupo.items.forEach((it) => {
@@ -280,14 +335,13 @@ document.addEventListener("DOMContentLoaded", async () => {
       blockEl.querySelector(".stat-lpns").textContent = `LPNs ÚNICOS = ${lpnsAuditor.size}`;
 
       const badgeEstado = blockEl.querySelector(".badge-estado-lote");
-      if (grupo.estado === "ABIERTO") {
-        badgeEstado.className = "badge-estado-lote badge-estado-abierto";
-        badgeEstado.textContent = "● EN VIVO";
+      if (grupo.estaOnline) {
+        badgeEstado.className = "badge-estado-lote badge-estado-online";
+        badgeEstado.textContent = "● ONLINE";
       } else {
-        badgeEstado.className = "badge-estado-lote badge-estado-cerrado";
-        badgeEstado.textContent = "✓ FINALIZADO";
+        badgeEstado.className = "badge-estado-lote badge-estado-offline";
+        badgeEstado.textContent = "● OFFLINE";
       }
-
       // Sincronizar filas del bloque sin resetear el scroll
       const tbody = blockEl.querySelector(".tbody-auditor");
       const scrollWrap = blockEl.querySelector(".tabla-scroll-bloque");
@@ -361,9 +415,20 @@ document.addEventListener("DOMContentLoaded", async () => {
         }
       });
 
-      // Auto-scroll a la última fila registrada si está activado
-      if (huboCambioEnBloque && chkAutoScroll?.checked && scrollWrap) {
-        scrollWrap.scrollTop = scrollWrap.scrollHeight;
+      // Si hubo inserción o edición en vivo, actualizamos hora y estado ONLINE al instante
+      if (huboCambioEnBloque) {
+        const ahoraCambioMs = Date.now();
+        cacheActividadLocal.set(keyAuditor, ahoraCambioMs);
+        blockEl.querySelector(".val-ultimo-registro").textContent = formatearFechaHoraCorta(ahoraCambioMs);
+
+        if (grupo.estado === "ABIERTO") {
+          badgeEstado.className = "badge-estado-lote badge-estado-online";
+          badgeEstado.textContent = "● ONLINE";
+        }
+
+        if (chkAutoScroll?.checked && scrollWrap) {
+          scrollWrap.scrollTop = scrollWrap.scrollHeight;
+        }
       }
     });
 
