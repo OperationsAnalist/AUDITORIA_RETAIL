@@ -224,44 +224,44 @@ body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #eef3f
   flex-shrink: 0;
 }
 
-/* 1. EAN Intruso -> Rojo Carmesí */
-.ley-ean { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+/* 1. EAN Intruso -> Rojo Intenso */
+.ley-ean { background: #fee2e2; color: #991b1b; border: 1px solid #f87171; }
 .ley-ean .leyenda-dot { background: #dc2626; }
 .celda-alerta-ean {
   background-color: #fee2e2 !important;
   color: #991b1b !important;
   font-weight: 900;
-  box-shadow: inset 0 0 0 1px #fca5a5;
+  box-shadow: inset 0 0 0 1.5px #f87171;
 }
 
-/* 2. LPN Intruso -> Naranja Intenso */
-.ley-lpn { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }
-.ley-lpn .leyenda-dot { background: #ea580c; }
+/* 2. LPN Intruso -> Azul Cobalto */
+.ley-lpn { background: #dbeafe; color: #1e40af; border: 1px solid #60a5fa; }
+.ley-lpn .leyenda-dot { background: #2563eb; }
 .celda-alerta-lpn {
-  background-color: #ffedd5 !important;
-  color: #9a3412 !important;
+  background-color: #dbeafe !important;
+  color: #1e40af !important;
   font-weight: 900;
-  box-shadow: inset 0 0 0 1px #fdba74;
+  box-shadow: inset 0 0 0 1.5px #60a5fa;
 }
 
-/* 3. Cruce LPN + EAN Inválido -> Magenta */
-.ley-cruce { background: #fce7f3; color: #9d174d; border: 1px solid #f9a8d4; }
-.ley-cruce .leyenda-dot { background: #db2777; }
+/* 3. Cruce LPN + EAN Inválido -> Verde Esmeralda */
+.ley-cruce { background: #d1fae5; color: #065f46; border: 1px solid #34d399; }
+.ley-cruce .leyenda-dot { background: #059669; }
 .celda-alerta-cruce {
-  background-color: #fce7f3 !important;
-  color: #9d174d !important;
+  background-color: #d1fae5 !important;
+  color: #065f46 !important;
   font-weight: 900;
-  box-shadow: inset 0 0 0 1px #f9a8d4;
+  box-shadow: inset 0 0 0 1.5px #34d399;
 }
 
-/* 4. Sobrante (Real > Plan) -> Turquesa / Cian */
-.ley-sobrante { background: #cffafe; color: #155e75; border: 1px solid #67e8f9; }
-.ley-sobrante .leyenda-dot { background: #0891b2; }
+/* 4. Sobrante (Real > Plan) -> Violeta / Morado */
+.ley-sobrante { background: #ede9fe; color: #5b21b6; border: 1px solid #a78bfa; }
+.ley-sobrante .leyenda-dot { background: #7c3aed; }
 .celda-alerta-sobrante {
-  background-color: #cffafe !important;
-  color: #155e75 !important;
+  background-color: #ede9fe !important;
+  color: #5b21b6 !important;
   font-weight: 900;
-  box-shadow: inset 0 0 0 1px #67e8f9;
+  box-shadow: inset 0 0 0 1.5px #a78bfa;
 }
 
 @media (max-width: 768px) {
