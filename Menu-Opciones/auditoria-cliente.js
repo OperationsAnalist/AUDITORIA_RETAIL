@@ -85,8 +85,6 @@ const cliente = JSON.parse(clienteRaw);
 
 configurarPermisos();
 
-  configurarPermisos();
-
   // --- INICIALIZAR CAJA DE AUDITORÍA (PASO 3-A) ---
   if (rol === "SUPERADMIN" && auditTrailBox) {
     auditTrailBox.classList.remove("oculto");
