@@ -840,4 +840,24 @@ if (!response.ok) {
     return { lote, resultados };
   };
 
+  window.getClientesConQueryCargado = async function () {
+    const response = await fetch(
+      `${SUPABASE_URL}/rest/v1/vw_estado_cliente?select=client_id,query_cargado&query_cargado=eq.true`,
+      {
+        method: "GET",
+        headers: {
+          "apikey": SUPABASE_ANON_KEY,
+          "Authorization": `Bearer ${SUPABASE_ANON_KEY}`
+        }
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error("No se pudo consultar el estado de QUERY de los clientes.");
+    }
+
+    const data = await response.json();
+    return Array.isArray(data) ? data : [];
+  };
+
 })();
