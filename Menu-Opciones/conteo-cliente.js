@@ -1,28 +1,24 @@
 document.addEventListener("DOMContentLoaded", async () => {
-  if (typeof window.requireAuth === "function") {
-    window.requireAuth();
-  }
+  if (typeof window.requireAuth === "function") window.requireAuth();
 
   const clienteRaw = localStorage.getItem("clienteSeleccionado");
+  if (!clienteRaw) return window.location.href = "./clientes-retail.html";
 
-  if (!clienteRaw) {
-    window.location.href = "./clientes-retail.html";
-    return;
+  const cliente = JSON.parse(clienteRaw);
+
+  // Escudo protector: si es Predistribuido, lo redirige a su módulo dedicado
+  if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
+    return window.location.href = "./conteo-sodimac-pre.html";
   }
 
-const cliente = JSON.parse(clienteRaw);
   const user = typeof window.getUser === "function" ? window.getUser() : null;
   const rol = String(user?.rol || "").toUpperCase();
 
-  // --- NUEVA CLAVE DE RESPALDO LOCAL ---
-  const STORAGE_KEY = `conteo_backup_${cliente.id}_${user?.email || 'anon'}`;
-  // -------------------------------------
-
   if (rol !== "SUPERADMIN" && rol !== "AUDITOR") {
-    window.location.href = "./auditoria-cliente.html";
-    return;
+    return window.location.href = "./auditoria-cliente.html";
   }
 
+  // ELEMENTOS DOM
   const clienteLogo = document.getElementById("clienteLogo");
   const subtituloConteo = document.getElementById("subtituloConteo");
   const conteoBody = document.getElementById("conteoBody");
@@ -34,350 +30,126 @@ const cliente = JSON.parse(clienteRaw);
   const loadingOverlay = document.getElementById("loadingOverlay");
   const loadingTitle = document.getElementById("loadingTitle");
   const loadingText = document.getElementById("loadingText");
-
   const appModal = document.getElementById("appModal");
   const appModalIcon = document.getElementById("appModalIcon");
   const appModalTitle = document.getElementById("appModalTitle");
   const appModalMessage = document.getElementById("appModalMessage");
   const appModalOk = document.getElementById("appModalOk");
 
-  // --- NUEVAS VARIABLES DE CONFIRMACIÓN ---
   const confirmModal = document.getElementById("confirmModal");
   const confirmModalTitle = document.getElementById("confirmModalTitle");
   const confirmModalMessage = document.getElementById("confirmModalMessage");
   const confirmCancelBtn = document.getElementById("confirmCancelBtn");
   const confirmAcceptBtn = document.getElementById("confirmAcceptBtn");
-  // -----------------------------------------
 
   let loteActual = null;
+  let lotePromesaEnCurso = null;
+  const STORAGE_KEY = `borrador_conteo_regular_${cliente.id}_${user?.email || "anon"}`;
+  const TAB_ID = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const CHANNEL_NAME = `canal_conteo_regular_${cliente.id}_${user?.email || "anon"}`;
+  let pestanaBloqueada = false;
   let guardandoManual = false;
   let guardadosActivos = 0;
+  let sincronizandoLote = false;
 
+  async function asegurarLoteActual() {
+    if (loteActual) return loteActual;
+    if (!lotePromesaEnCurso) {
+      lotePromesaEnCurso = window.getOrCreateConteoLote({
+        clientId: cliente.id,
+        auditorEmail: user.email
+      }).then((lote) => {
+        loteActual = lote;
+        return lote;
+      }).finally(() => {
+        lotePromesaEnCurso = null;
+      });
+    }
+    return await lotePromesaEnCurso;
+  }
+
+  // Protección contra apertura simultánea en dos pestañas con el mismo auditor
+  if ("BroadcastChannel" in window) {
+    const canalTab = new BroadcastChannel(CHANNEL_NAME);
+    canalTab.postMessage({ tipo: "NUEVA_PESTANA", tabId: TAB_ID });
+    canalTab.onmessage = (ev) => {
+      if (ev.data?.tipo === "NUEVA_PESTANA" && ev.data.tabId !== TAB_ID) {
+        canalTab.postMessage({ tipo: "PESTANA_ACTIVA", tabId: TAB_ID });
+      } else if (ev.data?.tipo === "PESTANA_ACTIVA" && ev.data.tabId !== TAB_ID && !pestanaBloqueada) {
+        pestanaBloqueada = true;
+        bloquearBotones(true);
+        conteoBody.style.pointerEvents = "none";
+        conteoBody.style.opacity = "0.55";
+        actualizarIndicador("Pestaña duplicada bloqueada", "#dc2626", "#fee2e2");
+        mostrarModal(
+          "Sesión abierta en otra pestaña",
+          "Ya tienes este conteo abierto en otra pestaña. Cierra esta ventana para evitar cruce o pérdida de registros.",
+          "error"
+        );
+      }
+    };
+  }
+
+  // 1. CARGAR LOGO Y TÍTULO
   if (clienteLogo) {
     clienteLogo.src = normalizarLogo(cliente.logo_url);
-    clienteLogo.onerror = () => {
-      clienteLogo.src = "../IMG/logo.png";
-    };
+    clienteLogo.onerror = () => { clienteLogo.src = "../IMG/logo.png"; };
   }
 
   if (subtituloConteo) {
     subtituloConteo.textContent = `Cliente: ${cliente.nombre} | Auditor: ${user?.nombre || user?.email || "-"}`;
   }
 
-  if (appModalOk) {
-    appModalOk.addEventListener("click", () => {
-      appModal.classList.add("oculto");
-    });
-  }
+  if (appModalOk) appModalOk.addEventListener("click", () => appModal.classList.add("oculto"));
 
-  // Mostrar 50 filas inmediatamente por defecto
+  // 2. MOSTRAR FILAS INICIALES
   conteoBody.innerHTML = "";
   agregarFilas(50);
-  enfocarPrimerEAN();
+  enfocarSiguienteEANVacio();
 
   await cargarConteoExistente();
 
+  // --- EVENTOS ---
   btnAgregar50Filas.addEventListener("click", async () => {
-    mostrarLoading("Agregando filas", "Preparando 50 nuevas filas de conteo...");
-
+    if (pestanaBloqueada) return;
+    mostrarLoading("Agregando filas", "Preparando 50 nuevas filas...");
     await esperar(250);
-
     agregarFilas(50);
     ocultarLoading();
-
-    mostrarModal(
-      "Filas agregadas",
-      "Se agregaron 50 filas adicionales para continuar el conteo.",
-      "success"
-    );
   });
 
-  btnGuardarConteo.addEventListener("click", async () => {
-    await guardarConteo(false);
-  });
+  btnGuardarConteo.addEventListener("click", async () => await guardarConteo(false));
+  btnFinalizarConteo.addEventListener("click", async () => await guardarConteo(true));
 
-  btnFinalizarConteo.addEventListener("click", async () => {
-    await guardarConteo(true);
-  });
-
-conteoBody.addEventListener("keydown", manejarNavegacionEscaner);
+  conteoBody.addEventListener("keydown", manejarNavegacionEscaner);
   conteoBody.addEventListener("paste", manejarPegadoExcel);
-  conteoBody.addEventListener("focusin", seleccionarContenidoCelda);
+  conteoBody.addEventListener("focusin", prepararEdicionCelda);
+  conteoBody.addEventListener("dblclick", seleccionarContenidoCelda);
 
-  function actualizarIndicador(texto, color) {
-    const el = document.getElementById("indicadorAutoguardado");
-    if (el) {
-      el.textContent = texto;
-      el.style.color = color;
-    }
-  }
-
-  function extraerDatosFila(tr) {
-    const filas = Array.from(conteoBody.querySelectorAll("tr"));
-    const idx = filas.indexOf(tr);
-
-    const tienda = limpiarTexto(tr.querySelector('[data-field="tienda"]')?.textContent);
-    let bulto = limpiarTexto(tr.querySelector('[data-field="bulto"]')?.textContent);
-    const ean = limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent);
-    let cantidad = convertirNumero(tr.querySelector('[data-field="cantidad"]')?.textContent);
-
-    if (!bulto) {
-      for (let i = idx - 1; i >= 0; i--) {
-        const val = limpiarTexto(filas[i].querySelector('[data-field="bulto"]')?.textContent);
-        if (val) { bulto = val; break; }
-      }
-    }
-    if (cantidad <= 0 && cantidad !== null) cantidad = null;
-
-    return { tienda, bulto, ean, cantidad };
-  }
-
-  function guardarRespaldoLocal() {
-    const filas = Array.from(conteoBody.querySelectorAll("tr"));
-    const borrador = [];
-
-    filas.forEach((tr) => {
-      const tienda = limpiarTexto(tr.querySelector('[data-field="tienda"]')?.textContent);
-      const bulto = limpiarTexto(tr.querySelector('[data-field="bulto"]')?.textContent);
-      const ean = limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent);
-      const cantidad = convertirNumero(tr.querySelector('[data-field="cantidad"]')?.textContent);
-
-      if (!tienda && !bulto && !ean && cantidad === null) return;
-
-      borrador.push({
-        id: tr.dataset.id || null,
-        syncPendiente: tr.dataset.syncPendiente === "true",
-        tienda,
-        bulto,
-        ean,
-        cantidad
-      });
-    });
-
-    if (borrador.length > 0) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(borrador));
-    } else {
-      localStorage.removeItem(STORAGE_KEY);
-    }
-  }
-
-  async function sincronizarFila(tr) {
-    if (!tr || !tr.isConnected || guardandoManual) return;
-
-    if (tr._guardando) {
-      tr._pendienteReintento = true;
-      return;
-    }
-
-    const datos = extraerDatosFila(tr);
-    if (!datos.ean) return;
-
-    tr._guardando = true;
-    tr._pendienteReintento = false;
-    guardadosActivos++;
-    actualizarIndicador("Guardando...", "#ca8a04");
-
-    try {
-      if (!loteActual) {
-        loteActual = await window.getOrCreateConteoLote({
-          clientId: cliente.id,
-          auditorEmail: user.email
-        });
-      }
-
-      if (tr.dataset.id) {
-        await window.actualizarConteoItem(tr.dataset.id, {
-          tienda: datos.tienda,
-          bulto: datos.bulto,
-          ean: datos.ean,
-          cantidad: datos.cantidad
-        });
-      } else {
-        const creado = await window.insertarConteoItemRetorno({
-          conteo_lote_id: loteActual.id,
-          client_id: cliente.id,
-          auditor_email: user.email,
-          tienda: datos.tienda,
-          bulto: datos.bulto,
-          ean: datos.ean,
-          cantidad: datos.cantidad
-        });
-        if (creado && creado.id) {
-          tr.dataset.id = creado.id;
-        }
-      }
-
-      delete tr.dataset.syncPendiente;
-      guardarRespaldoLocal();
-      actualizarIndicador("Guardado en nube ✓", "#16a34a");
-    } catch (error) {
-      console.error("Error guardando fila en Supabase:", error);
-      tr.dataset.syncPendiente = "true";
-      guardarRespaldoLocal();
-      actualizarIndicador("Offline (Respaldo local)", "#dc2626");
-    } finally {
-      guardadosActivos--;
-      tr._guardando = false;
-      if (tr._pendienteReintento && !guardandoManual) {
-        await sincronizarFila(tr);
-      }
-    }
-  }
-
-  async function sincronizarMultiplesFilas(filas) {
-    if (!filas || !filas.length || guardandoManual) return;
-
-    const nuevas = [];
-    const existentes = [];
-
-    filas.forEach((tr) => {
-      const datos = extraerDatosFila(tr);
-      if (!datos.ean) return;
-      if (tr.dataset.id) existentes.push(tr);
-      else nuevas.push({ tr, datos });
-    });
-
-    if (nuevas.length > 0) {
-      guardadosActivos++;
-      actualizarIndicador("Guardando bloque...", "#ca8a04");
-      try {
-        if (!loteActual) {
-          loteActual = await window.getOrCreateConteoLote({
-            clientId: cliente.id,
-            auditorEmail: user.email
-          });
-        }
-
-        const chunkSize = 500;
-        for (let i = 0; i < nuevas.length; i += chunkSize) {
-          const loteChunk = nuevas.slice(i, i + chunkSize);
-          const payload = loteChunk.map(({ datos }) => ({
-            conteo_lote_id: loteActual.id,
-            client_id: cliente.id,
-            auditor_email: user.email,
-            tienda: datos.tienda,
-            bulto: datos.bulto,
-            ean: datos.ean,
-            cantidad: datos.cantidad
-          }));
-
-          const insertados = await window.insertarConteoItemRetorno(payload);
-          loteChunk.forEach(({ tr }, idx) => {
-            if (insertados && insertados[idx] && insertados[idx].id) {
-              tr.dataset.id = insertados[idx].id;
-              delete tr.dataset.syncPendiente;
-            }
-          });
-        }
-        guardarRespaldoLocal();
-        actualizarIndicador("Guardado en nube ✓", "#16a34a");
-      } catch (error) {
-        console.error("Error guardando pegado en Supabase:", error);
-        nuevas.forEach(({ tr }) => { tr.dataset.syncPendiente = "true"; });
-        guardarRespaldoLocal();
-        actualizarIndicador("Offline (Respaldo local)", "#dc2626");
-      } finally {
-        guardadosActivos--;
-      }
-    }
-
-    for (const tr of existentes) {
-      await sincronizarFila(tr);
-    }
-  }
-
-  async function sincronizarPendientes() {
-    if (guardandoManual) return;
-    const filasPendientes = Array.from(conteoBody.querySelectorAll("tr")).filter((tr) => {
-      const ean = limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent);
-      return ean !== "" && (!tr.dataset.id || tr.dataset.syncPendiente === "true");
-    });
-    if (filasPendientes.length > 0) {
-      await sincronizarMultiplesFilas(filasPendientes);
-    }
-  }
-
-  async function esperarGuardadosEnCurso() {
-    Array.from(conteoBody.querySelectorAll("tr")).forEach((tr) => {
-      if (tr._debounceTimer) clearTimeout(tr._debounceTimer);
-    });
-    let intentos = 0;
-    while (guardadosActivos > 0 && intentos < 50) {
-      await esperar(100);
-      intentos++;
-    }
-  }
-
-  async function sincronizarIdsPostGuardado() {
-    try {
-      const datosNube = await window.getConteoAuditor({ clientId: cliente.id, auditorEmail: user.email });
-      const filasConEan = Array.from(conteoBody.querySelectorAll("tr")).filter(
-        tr => limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent) !== ""
-      );
-      filasConEan.forEach((tr, idx) => {
-        if (datosNube[idx]) {
-          tr.dataset.id = datosNube[idx].id;
-          delete tr.dataset.syncPendiente;
-        }
-      });
-    } catch (e) {
-      console.warn("No se pudieron refrescar IDs tras guardar:", e);
-    }
-  }
-
-  // --- EVENTOS DE AUTOGUARDADO CELDA A CELDA ---
-  conteoBody.addEventListener("input", (e) => {
-    if (!e.target || e.target.getAttribute("contenteditable") !== "true") return;
-    const tr = e.target.parentElement;
-    tr.dataset.syncPendiente = "true";
-    guardarRespaldoLocal();
-
-    clearTimeout(tr._debounceTimer);
-    tr._debounceTimer = setTimeout(() => sincronizarFila(tr), 400);
-  });
-
-  conteoBody.addEventListener("blur", (e) => {
-    if (!e.target || e.target.getAttribute("contenteditable") !== "true") return;
-    const tr = e.target.parentElement;
-    clearTimeout(tr._debounceTimer);
-    if (tr.dataset.syncPendiente === "true") {
-      sincronizarFila(tr);
-    }
-  }, true);
-
-  window.addEventListener("online", sincronizarPendientes);
-  window.addEventListener("pagehide", () => {
-    guardarRespaldoLocal();
-  });
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") {
-      guardarRespaldoLocal();
-    } else if (document.visibilityState === "visible") {
-      sincronizarPendientes();
-    }
-  });
-  // ---------------------------------------------
-
+  // --- FUNCIONES PRINCIPALES ---
   async function cargarConteoExistente() {
     mostrarLoading("Cargando conteo", "Consultando registros del auditor...");
 
     let borradorItems = [];
-    const respaldoLocalRaw = localStorage.getItem(STORAGE_KEY);
-    if (respaldoLocalRaw) {
+    const borradorRaw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(`conteo_backup_${cliente.id}_${user?.email || "anon"}`);
+    if (borradorRaw) {
       try {
-        const parsed = JSON.parse(respaldoLocalRaw);
+        const parsed = JSON.parse(borradorRaw);
         if (Array.isArray(parsed)) {
           borradorItems = parsed.map(r => ({
             id: r.id || null,
             tienda: r.tienda || "",
             bulto: r.bulto || "",
+            tiendaEfectiva: r.tiendaEfectiva !== undefined ? r.tiendaEfectiva : (r.tienda || ""),
+            bultoEfectivo: r.bultoEfectivo !== undefined ? r.bultoEfectivo : (r.bulto || ""),
             ean: r.ean || "",
             cantidad: r.cantidad ?? null,
-            syncPendiente: Boolean(r.syncPendiente || !r.id)
+            enVuelo: Boolean(r.enVuelo),
+            syncPendiente: Boolean(r.syncPendiente || r.dirty === "1" || !r.id)
           }));
         }
       } catch (e) {
-        console.error("Error leyendo respaldo local:", e);
+        console.error("Error leyendo borrador local:", e);
       }
     }
 
@@ -385,27 +157,14 @@ conteoBody.addEventListener("keydown", manejarNavegacionEscaner);
     let nubeOk = false;
 
     try {
-      loteActual = await window.getOrCreateConteoLote({
-        clientId: cliente.id,
-        auditorEmail: user.email
-      });
-      datosNube = await window.getConteoAuditor({
-        clientId: cliente.id,
-        auditorEmail: user.email
-      });
+      await asegurarLoteActual();
+      datosNube = await window.getConteoAuditor({ clientId: cliente.id, auditorEmail: user.email });
       nubeOk = true;
-    } catch (error) {
-      console.error("Error consultando Supabase (usando respaldo local si existe):", error);
-      if (borradorItems.length === 0) {
-        mostrarModal(
-          "Aviso",
-          "No se pudo consultar conteo previo. Puede continuar registrando nuevas líneas.",
-          "error"
-        );
-      }
+    } catch (errorRed) {
+      console.warn("Sin conexión a Supabase; trabajando con respaldo local:", errorRed);
     }
 
-    let itemsParaCargar = [];
+    let registros = [];
     if (nubeOk) {
       const pendientesPorId = new Map();
       const nuevosSinId = [];
@@ -418,9 +177,30 @@ conteoBody.addEventListener("keydown", manejarNavegacionEscaner);
         }
       });
 
-      itemsParaCargar = datosNube.map((n) => {
+      const idsLocales = new Set(borradorItems.filter(b => b.id).map(b => String(b.id)));
+      const firma = (tienda, bulto, ean, cant) =>
+        `${limpiarTexto(tienda)}|${limpiarTexto(bulto)}|${limpiarTexto(ean)}|${cant ?? ""}`;
+
+      const conteoExtraNube = new Map();
+      datosNube.forEach((n) => {
+        if (!idsLocales.has(String(n.id))) {
+          const k = firma(n.tienda, n.bulto, n.ean, n.cantidad);
+          conteoExtraNube.set(k, (conteoExtraNube.get(k) || 0) + 1);
+        }
+      });
+
+      registros = datosNube.map((n) => {
         const localEdit = pendientesPorId.get(String(n.id));
-        if (localEdit) return { ...localEdit, id: n.id, syncPendiente: true };
+        if (localEdit) {
+          const cambioReal =
+            limpiarTexto(localEdit.tiendaEfectiva) !== limpiarTexto(n.tienda) ||
+            limpiarTexto(localEdit.bultoEfectivo) !== limpiarTexto(n.bulto) ||
+            limpiarTexto(localEdit.ean) !== limpiarTexto(n.ean) ||
+            (localEdit.cantidad ?? null) !== (n.cantidad ?? null);
+          if (cambioReal) {
+            return { ...localEdit, id: n.id, syncPendiente: true };
+          }
+        }
         return {
           id: n.id,
           tienda: n.tienda,
@@ -431,121 +211,185 @@ conteoBody.addEventListener("keydown", manejarNavegacionEscaner);
         };
       });
 
-      nuevosSinId.forEach((b) => itemsParaCargar.push({ ...b, syncPendiente: true }));
+      nuevosSinId.forEach((b) => {
+        if (!limpiarTexto(b.ean)) return;
+        const k = firma(b.tiendaEfectiva, b.bultoEfectivo, b.ean, b.cantidad);
+        if (b.enVuelo && (conteoExtraNube.get(k) || 0) > 0) {
+          conteoExtraNube.set(k, conteoExtraNube.get(k) - 1);
+          return;
+        }
+        registros.push({ ...b, enVuelo: false, syncPendiente: true });
+      });
     } else {
-      itemsParaCargar = borradorItems;
+      registros = borradorItems;
     }
 
     conteoBody.innerHTML = "";
-    if (itemsParaCargar.length > 0) {
-      itemsParaCargar.forEach((r) => agregarFila(r));
-      if (itemsParaCargar.length < 50) {
-        agregarFilas(50 - itemsParaCargar.length);
+    if (registros.length > 0) {
+      registros.forEach((r) => agregarFila(r, false));
+      actualizarCorrelativosItem();
+      if (registros.length < 50) {
+        agregarFilas(50 - registros.length);
       } else {
         agregarFilas(20);
       }
     } else {
       agregarFilas(50);
     }
+
+    actualizarContadorPalletsUnicos();
     ocultarLoading();
-    enfocarPrimerEAN();
+    enfocarSiguienteEANVacio();
 
     if (nubeOk) {
+      guardarRespaldoLocal();
       sincronizarPendientes();
+    } else {
+      actualizarIndicador("Offline (Respaldo local activo)", "#dc2626", "#fee2e2");
     }
   }
 
   async function guardarConteo(finalizar) {
-    const items = obtenerItemsTabla();
+    if (guardandoManual || pestanaBloqueada) return;
 
-    if (!items.length) {
-      mostrarModal(
-        "Sin registros",
-        "Debe ingresar al menos un EAN para guardar el conteo.",
+    // 1. Verificar que ninguna fila ya registrada tenga el EAN borrado accidentalmente
+    const filaConError = conteoBody.querySelector("tr.fila-error-ean");
+    if (filaConError) {
+      const tdEanErr = filaConError.querySelector('[data-field="ean"]');
+      if (tdEanErr) tdEanErr.focus();
+      return mostrarModal(
+        "Fila protegida con EAN vacío",
+        "Hay una fila previamente guardada a la que se le borró el EAN. Restaure el EAN o elimínela con el botón ✕ antes de continuar.",
         "error"
       );
-      return;
+    }
+
+    const filasDom = Array.from(conteoBody.querySelectorAll("tr"));
+    const itemsParaSincronizar = [];
+    let totalConEan = 0;
+
+    filasDom.forEach((tr, rowIndex) => {
+      const datos = extraerDatosFila(tr);
+      if (!datos.ean) return;
+      totalConEan++;
+      if (!tr.dataset.id || tr.dataset.syncPendiente === "true") {
+        itemsParaSincronizar.push({
+          rowIndex,
+          id: tr.dataset.id || null,
+          tienda: datos.tienda,
+          bulto: datos.bulto,
+          ean: datos.ean,
+          cantidad: datos.cantidad
+        });
+      }
+    });
+
+    if (totalConEan === 0) {
+      return mostrarModal("Sin registros", "Debe ingresar al menos un EAN.", "error");
+    }
+
+    if (finalizar) {
+      const confirmarFin = await mostrarConfirmacion(
+        "¿Finalizar conteo?",
+        `Se cerrará el conteo con ${totalConEan} registros verificados en Supabase.`
+      );
+      if (!confirmarFin) return;
     }
 
     guardandoManual = true;
     bloquearBotones(true);
-
-    mostrarLoading(
-      finalizar ? "Finalizando conteo" : "Guardando conteo",
-      "Enviando registros a Supabase..."
-    );
+    mostrarLoading(finalizar ? "Finalizando conteo" : "Guardando conteo", "Verificando y sincronizando registros en Supabase...");
 
     try {
       await esperarGuardadosEnCurso();
 
-      if (typeof window.guardarConteoAuditor !== "function") {
-        throw new Error("No existe la función guardarConteoAuditor en js/api.js.");
-      }
-
-      const resultado = await window.guardarConteoAuditor({
+      const resultado = await window.sincronizarConteoSeguro({
         clientId: cliente.id,
         auditorEmail: user.email,
-        items
+        items: itemsParaSincronizar
+      });
+      loteActual = resultado.lote;
+
+      resultado.resultados.forEach(({ rowIndex, id }) => {
+        const tr = filasDom[rowIndex];
+        if (tr) {
+          tr.dataset.id = id;
+          delete tr.dataset.enVuelo;
+          delete tr.dataset.syncPendiente;
+          tr.classList.remove("fila-pendiente", "fila-error-ean");
+          tr.classList.add("fila-guardada");
+        }
       });
 
-      loteActual = resultado.lote;
-      localStorage.removeItem(STORAGE_KEY);
+      filasDom.forEach((tr) => {
+        if (tr.dataset.id) {
+          delete tr.dataset.syncPendiente;
+          tr.classList.remove("fila-pendiente");
+          tr.classList.add("fila-guardada");
+        }
+      });
+
+      guardarRespaldoLocal();
 
       if (finalizar) {
-        actualizarLoading("Marcando lote como finalizado...");
-
-        if (typeof window.finalizarConteoAuditor !== "function") {
-          throw new Error("No existe la función finalizarConteoAuditor en js/api.js.");
-        }
-
-        await window.finalizarConteoAuditor({
-          loteId: loteActual.id
-        });
+        actualizarLoading("Cerrando lote de conteo...");
+        await window.finalizarConteoAuditor({ loteId: loteActual.id });
+        loteActual = null;
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(`conteo_backup_${cliente.id}_${user?.email || "anon"}`);
       }
 
       if (typeof window.registrarLog === "function") {
-        await window.registrarLog(`CLIENTE_${cliente.id}`, 'REGISTRO_CONTEO', user?.nombre || user?.email || 'Auditor Desconocido');
+        await window.registrarLog(`CLIENTE_${cliente.id}`, finalizar ? "FINALIZAR_CONTEO" : "REGISTRO_CONTEO", user?.nombre || user?.email || "Desconocido");
       }
 
-      await sincronizarIdsPostGuardado();
-
+      actualizarIndicador("Guardado en nube ✓", "#16a34a", "#dcfce7");
       ocultarLoading();
-
       mostrarModal(
         finalizar ? "Conteo finalizado" : "Conteo guardado",
-        `Registros guardados: ${resultado.insertados}. Estos registros se consolidarán con los demás auditores del cliente.`,
+        `Total de registros verificados en nube: ${totalConEan}.`,
         "success"
       );
-
     } catch (error) {
       console.error("Error guardando conteo:", error);
-
+      actualizarIndicador("Error al sincronizar", "#dc2626", "#fee2e2");
       ocultarLoading();
-
-      mostrarModal(
-        "Error al guardar",
-        error.message || "No se pudo guardar el conteo.",
-        "error"
-      );
-
+      mostrarModal("Error", error.message, "error");
     } finally {
       guardandoManual = false;
       bloquearBotones(false);
     }
   }
 
-  function agregarFilas(cantidad) {
-    for (let i = 0; i < cantidad; i++) {
-      agregarFila();
-    }
+  function actualizarCorrelativosItem() {
+    const filas = Array.from(conteoBody.querySelectorAll("tr"));
+    filas.forEach((tr, index) => {
+      const tdItem = tr.querySelector(".col-item");
+      if (tdItem) tdItem.textContent = index + 1;
+    });
   }
 
-function agregarFila(data = {}) {
+  function agregarFilas(cantidad) {
+    for (let i = 0; i < cantidad; i++) agregarFila({}, false);
+    actualizarCorrelativosItem();
+  }
+
+  function agregarFila(data = {}, actualizarNumeracion = true) {
     const tr = document.createElement("tr");
-    
-    // Si la fila ya venía de Supabase, le guardamos su ID oculto
-    if (data.id) tr.dataset.id = data.id;
+    if (data.id) {
+      tr.dataset.id = data.id;
+      tr.classList.add(data.syncPendiente ? "fila-pendiente" : "fila-guardada");
+    } else if (data.syncPendiente) {
+      tr.classList.add("fila-pendiente");
+    }
     if (data.syncPendiente) tr.dataset.syncPendiente = "true";
+
+    // Columna visual ITEM (correlativo ascendente, no impacta Supabase)
+    const tdItem = document.createElement("td");
+    tdItem.className = "col-item";
+    tdItem.textContent = conteoBody.children.length + 1;
+    tr.appendChild(tdItem);
+
     const campos = [
       { field: "tienda", placeholder: "Tienda", value: data.tienda },
       { field: "bulto", placeholder: "Pallet", value: data.bulto },
@@ -557,57 +401,89 @@ function agregarFila(data = {}) {
       const td = document.createElement("td");
       td.contentEditable = "true";
       td.dataset.field = campo.field;
-      td.dataset.placeholder = campo.placeholder;
+      if (campo.placeholder) td.dataset.placeholder = campo.placeholder;
       td.textContent = valor(campo.value);
       tr.appendChild(td);
     });
 
-    // --- NUEVA COLUMNA: BOTÓN ELIMINAR (X) ---
     const tdAccion = document.createElement("td");
     tdAccion.className = "col-btn";
     tdAccion.innerHTML = `<button class="btn-delete-row" title="Eliminar fila">✕</button>`;
-    
-    const btnDelete = tdAccion.querySelector(".btn-delete-row");
-    btnDelete.addEventListener("click", async () => {
-      
+
+    tdAccion.querySelector(".btn-delete-row").addEventListener("click", async () => {
       const confirmar = await mostrarConfirmacion("¿Eliminar registro?", "¿Está seguro que desea eliminar esta fila del conteo?");
       if (!confirmar) return;
 
-      // Si la fila ya existe en Supabase (tiene ID)
       if (tr.dataset.id) {
-        mostrarLoading("Eliminando...", "Borrando registro de base de datos");
+        mostrarLoading("Eliminando...", "Borrando registro de BD");
         try {
           await window.eliminarConteoItem(tr.dataset.id);
           tr.remove();
+          actualizarCorrelativosItem();
           guardarRespaldoLocal();
           ocultarLoading();
         } catch (error) {
           ocultarLoading();
-          mostrarModal("Error", "No se pudo eliminar de la base de datos: " + error.message, "error");
+          mostrarModal("Error", error.message, "error");
         }
       } else {
         tr.remove();
+        actualizarCorrelativosItem();
         guardarRespaldoLocal();
       }
     });
 
     tr.appendChild(tdAccion);
-    // -----------------------------------------
-
     conteoBody.appendChild(tr);
+    if (actualizarNumeracion) actualizarCorrelativosItem();
+    return tr;
   }
 
+  // --- NAVEGACIÓN Y EXCEL ---
   function manejarNavegacionEscaner(event) {
     const celda = event.target;
-
     if (!celda || celda.getAttribute("contenteditable") !== "true") return;
 
-    const campo = celda.dataset.field;
+    // Tecla ESCAPE: restaura el valor original de la celda antes de editarla
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (celda.dataset.valorPrevio !== undefined) {
+        celda.textContent = celda.dataset.valorPrevio;
+        const tr = celda.parentElement;
+        if (limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent)) {
+          tr.classList.remove("fila-error-ean");
+        }
+        guardarRespaldoLocal();
+      }
+      celda.blur();
+      return;
+    }
+
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const filaActual = celda.parentElement;
+      const filas = Array.from(conteoBody.children);
+      const idx = filas.indexOf(filaActual);
+      const campo = celda.dataset.field;
+
+      if (event.key === "ArrowDown") {
+        let filaDestino = filas[idx + 1];
+        if (!filaDestino) {
+          agregarFilas(50);
+          filaDestino = conteoBody.children[idx + 1];
+        }
+        const celdaDestino = filaDestino?.querySelector(`[data-field="${campo}"]`);
+        if (celdaDestino) celdaDestino.focus();
+      } else if (event.key === "ArrowUp" && idx > 0) {
+        const celdaDestino = filas[idx - 1]?.querySelector(`[data-field="${campo}"]`);
+        if (celdaDestino) celdaDestino.focus();
+      }
+      return;
+    }
 
     if (event.key === "Enter") {
       event.preventDefault();
-
-      if (campo === "ean") {
+      if (celda.dataset.field === "ean" || celda.dataset.field === "cantidad") {
         moverASiguienteFilaEAN(celda);
       } else {
         moverSiguienteCelda(celda);
@@ -618,95 +494,32 @@ function agregarFila(data = {}) {
   function moverASiguienteFilaEAN(celdaActual) {
     const filaActual = celdaActual.parentElement;
     const indexFila = Array.from(conteoBody.children).indexOf(filaActual);
-
     let siguienteFila = conteoBody.children[indexFila + 1];
 
     if (!siguienteFila) {
       agregarFilas(50);
       siguienteFila = conteoBody.children[indexFila + 1];
     }
-
     const siguienteEAN = siguienteFila.querySelector('[data-field="ean"]');
-
-    if (siguienteEAN) {
-      siguienteEAN.focus();
-      seleccionarTexto(siguienteEAN);
-    }
+    if (siguienteEAN) siguienteEAN.focus();
   }
 
   function moverSiguienteCelda(celdaActual) {
     const filaActual = celdaActual.parentElement;
     const celdas = Array.from(filaActual.children);
     const indexCelda = celdas.indexOf(celdaActual);
-
     const siguienteCelda = celdas[indexCelda + 1];
 
-    if (siguienteCelda) {
+    if (siguienteCelda && siguienteCelda.getAttribute("contenteditable") === "true") {
       siguienteCelda.focus();
-      seleccionarTexto(siguienteCelda);
-      return;
+    } else {
+      moverASiguienteFilaEAN(celdaActual);
     }
-
-    moverASiguienteFilaEAN(celdaActual);
   }
 
-  function seleccionarContenidoCelda(event) {
-    const celda = event.target;
-
-    if (!celda || celda.getAttribute("contenteditable") !== "true") return;
-
-    seleccionarTexto(celda);
-  }
-
-  function seleccionarTexto(elemento) {
-    const range = document.createRange();
-    range.selectNodeContents(elemento);
-
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
-
-  function obtenerItemsTabla() {
-    const filas = Array.from(conteoBody.querySelectorAll("tr"));
-    const items = [];
-
-    let ultimoBulto = "";
-
-    filas.forEach((tr) => {
-      const tienda = limpiarTexto(tr.querySelector('[data-field="tienda"]')?.textContent);
-      let bulto = limpiarTexto(tr.querySelector('[data-field="bulto"]')?.textContent);
-      const ean = limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent);
-      let cantidad = convertirNumero(tr.querySelector('[data-field="cantidad"]')?.textContent);
-
-      if (!ean) return;
-
-if (bulto) {
-        ultimoBulto = bulto;
-      } else {
-        bulto = ultimoBulto;
-      }
-
-      // Cambio: Dejamos el valor nulo intacto, sin forzar "1"
-      if (cantidad <= 0 && cantidad !== null) {
-        cantidad = null;
-      }
-
-      items.push({
-        tienda,
-        bulto,
-        ean,
-        cantidad
-      });
-    });
-
-    return items;
-  }
-
-function manejarPegadoExcel(event) {
+  function manejarPegadoExcel(event) {
     const target = event.target;
-    // Solo permitimos pegar si estamos dentro de una celda editable
-    if (!target || target.getAttribute("contenteditable") !== "true") return;
+    if (!target || target.getAttribute("contenteditable") !== "true" || pestanaBloqueada) return;
 
     event.preventDefault();
 
@@ -720,14 +533,16 @@ function manejarPegadoExcel(event) {
       let valorLimpio = texto.replace(/\r?\n/g, " ").trim();
       target.textContent = valorLimpio;
       const trActual = target.parentElement;
+      autocompletarDesdeSuperiores(trActual, target.dataset.field);
       trActual.dataset.syncPendiente = "true";
+      trActual.classList.add("fila-pendiente");
       guardarRespaldoLocal();
       sincronizarFila(trActual);
       if (target.dataset.field === "ean") moverASiguienteFilaEAN(target);
       return;
     }
 
-    // CASO 2: Pegado Múltiple desde Excel (con Tabulaciones y Saltos de Línea)
+    // CASO 2: Pegado Múltiple desde Excel
     const filasPegadas = texto.split(/\r?\n/);
     const filaInicial = target.parentElement;
     const colInicialFisica = Array.from(filaInicial.children).indexOf(target);
@@ -747,122 +562,507 @@ function manejarPegadoExcel(event) {
       columnas.forEach((valorCelda, cIndex) => {
         const td = tr.children[colInicialFisica + cIndex];
         if (td && td.getAttribute("contenteditable") === "true") {
-          let valorLimpio = valorCelda.replace(/^"|"$/g, '').trim();
+          let valorLimpio = valorCelda.replace(/^"|"$/g, "").trim();
           td.textContent = valorLimpio;
         }
       });
 
+      const eanPegado = limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent);
+      const bultoPegado = limpiarTexto(tr.querySelector('[data-field="bulto"]')?.textContent);
+      if (eanPegado) {
+        autocompletarDesdeSuperiores(tr, "ean");
+      } else if (bultoPegado) {
+        autocompletarDesdeSuperiores(tr, "bulto");
+      }
+
       tr.dataset.syncPendiente = "true";
+      tr.classList.add("fila-pendiente");
       filasAfectadas.push(tr);
       rowActualIndex++;
     });
 
     const ultimaFila = conteoBody.children[rowActualIndex];
     if (ultimaFila) {
-      const celdaTienda = ultimaFila.querySelector('[data-field="tienda"]');
-      if (celdaTienda) celdaTienda.focus();
+      const celdaEan = ultimaFila.querySelector('[data-field="ean"]');
+      if (celdaEan) celdaEan.focus();
     }
 
     guardarRespaldoLocal();
     sincronizarMultiplesFilas(filasAfectadas);
   }
-  function enfocarPrimerEAN() {
-    const primeraCeldaEAN = conteoBody.querySelector('[data-field="ean"]');
 
-    if (primeraCeldaEAN) {
+  // --- UTILIDADES ---
+  function prepararEdicionCelda(event) {
+    const celda = event.target;
+    if (!celda || celda.getAttribute("contenteditable") !== "true") return;
+    celda.dataset.valorPrevio = celda.textContent;
+    const range = document.createRange();
+    range.selectNodeContents(celda);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  function seleccionarContenidoCelda(event) {
+    if (event.target && event.target.getAttribute("contenteditable") === "true") {
+      seleccionarTexto(event.target);
+    }
+  }
+  function seleccionarTexto(elemento) {
+    const range = document.createRange();
+    range.selectNodeContents(elemento);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  function enfocarSiguienteEANVacio() {
+    const celdasEAN = Array.from(conteoBody.querySelectorAll('[data-field="ean"]'));
+    const celdaVacia = celdasEAN.find((td) => limpiarTexto(td.textContent) === "") || celdasEAN[0];
+    if (celdaVacia) {
       setTimeout(() => {
-        primeraCeldaEAN.focus();
-        seleccionarTexto(primeraCeldaEAN);
+        celdaVacia.focus();
+        celdaVacia.scrollIntoView({ block: "center", behavior: "smooth" });
       }, 150);
     }
   }
-
   function bloquearBotones(bloquear) {
     btnAgregar50Filas.disabled = bloquear;
     btnGuardarConteo.disabled = bloquear;
     btnFinalizarConteo.disabled = bloquear;
   }
-
-  function limpiarTexto(valor) {
-    if (valor === null || valor === undefined) return "";
-    return String(valor).replace(/\u00A0/g, " ").trim();
-  }
-
-  function convertirNumero(valor) {
-    if (valor === null || valor === undefined || valor === "") return null;
-
-    const txt = String(valor)
-      .replace(/\u00A0/g, " ")
-      .replace(",", ".")
-      .trim();
-
-    const num = Number(txt);
+  function limpiarTexto(v) { return (v === null || v === undefined) ? "" : String(v).replace(/\u00A0/g, " ").trim(); }
+  function convertirNumero(v) {
+    if (v === null || v === undefined || v === "") return null;
+    const num = Number(String(v).replace(/\u00A0/g, " ").replace(",", ".").trim());
     return Number.isFinite(num) ? num : null;
   }
-
-  function valor(v) {
-    return v === null || v === undefined ? "" : v;
-  }
-
-  function normalizarLogo(logoUrl) {
-    if (!logoUrl) return "../IMG/logo.png";
-    if (logoUrl.startsWith("IMG/")) return "../" + logoUrl;
-    return logoUrl;
-  }
-
-  function mostrarLoading(titulo, mensaje) {
-    if (loadingTitle) loadingTitle.textContent = titulo || "Procesando...";
-    if (loadingText) loadingText.textContent = mensaje || "Espere un momento.";
+  function valor(v) { return v === null || v === undefined ? "" : v; }
+  function normalizarLogo(l) { return !l ? "../IMG/logo.png" : l.startsWith("IMG/") ? "../" + l : l; }
+  function esperar(ms) { return new Promise(r => setTimeout(r, ms)); }
+  function actualizarLoading(m) { if (loadingText) loadingText.textContent = m; }
+  function mostrarLoading(t, m) {
+    if (loadingTitle) loadingTitle.textContent = t;
+    if (loadingText) loadingText.textContent = m;
     if (loadingOverlay) loadingOverlay.classList.remove("oculto");
   }
-
-  function actualizarLoading(mensaje) {
-    if (loadingText) loadingText.textContent = mensaje;
-  }
-
-  function ocultarLoading() {
-    if (loadingOverlay) loadingOverlay.classList.add("oculto");
-  }
-
-  function mostrarModal(titulo, mensaje, tipo = "success") {
-    if (appModalTitle) appModalTitle.textContent = titulo;
-    if (appModalMessage) appModalMessage.textContent = mensaje;
-
+  function ocultarLoading() { if (loadingOverlay) loadingOverlay.classList.add("oculto"); }
+  function mostrarModal(t, m, tipo = "success") {
+    if (appModalTitle) appModalTitle.textContent = t;
+    if (appModalMessage) appModalMessage.textContent = m;
     if (appModalIcon) {
-      appModalIcon.classList.remove("success", "error");
-      appModalIcon.classList.add(tipo);
+      appModalIcon.className = `app-modal-icon ${tipo}`;
       appModalIcon.textContent = tipo === "success" ? "✓" : "!";
     }
-
     if (appModal) appModal.classList.remove("oculto");
   }
-
-  function esperar(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
-function mostrarConfirmacion(titulo, mensaje) {
+  function mostrarConfirmacion(titulo, mensaje) {
     return new Promise((resolve) => {
-      if (!confirmModal || !confirmModalTitle || !confirmModalMessage || !confirmCancelBtn || !confirmAcceptBtn) {
-        mostrarModal("Error interno", "Faltan elementos del modal de confirmación en el HTML.", "error");
-        resolve(false);
-        return;
-      }
-
-      confirmModalTitle.textContent = titulo;
-      confirmModalMessage.textContent = mensaje;
-      confirmModal.classList.remove("oculto");
-
-      confirmCancelBtn.onclick = () => {
-        confirmModal.classList.add("oculto");
-        resolve(false);
-      };
-
-      confirmAcceptBtn.onclick = () => {
-        confirmModal.classList.add("oculto");
-        resolve(true);
-      };
+      if (confirmModalTitle) confirmModalTitle.textContent = titulo;
+      if (confirmModalMessage) confirmModalMessage.textContent = mensaje;
+      if (confirmModal) confirmModal.classList.remove("oculto");
+      confirmCancelBtn.onclick = () => { confirmModal.classList.add("oculto"); resolve(false); };
+      confirmAcceptBtn.onclick = () => { confirmModal.classList.add("oculto"); resolve(true); };
     });
   }
 
+  // --- AUTOGUARDADO FILA POR FILA EN SUPABASE + RESPALDO LOCAL ---
+  function actualizarContadorPalletsUnicos() {
+    const el = document.getElementById("contadorPalletsUnicos");
+    if (!el) return;
+
+    const palletsUnicos = new Set();
+    const celdasPallet = conteoBody.querySelectorAll('[data-field="bulto"]');
+
+    celdasPallet.forEach((td) => {
+      const val = limpiarTexto(td.textContent).toUpperCase();
+      if (val !== "") {
+        palletsUnicos.add(val);
+      }
+    });
+
+    el.textContent = `PALLETS ÚNICOS = ${palletsUnicos.size}`;
+  }
+
+  function actualizarIndicador(texto, color = "#16a34a", fondo = "#dcfce7") {
+    const el = document.getElementById("indicadorAutoguardado");
+    if (el) {
+      el.textContent = texto;
+      el.style.color = color;
+      el.style.backgroundColor = fondo;
+      el.style.borderColor = color + "44";
+    }
+  }
+
+  function extraerDatosFila(tr) {
+    const filas = Array.from(conteoBody.querySelectorAll("tr"));
+    const idx = filas.indexOf(tr);
+
+    let tienda = limpiarTexto(tr.querySelector('[data-field="tienda"]')?.textContent);
+    let bulto = limpiarTexto(tr.querySelector('[data-field="bulto"]')?.textContent);
+    const ean = limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent);
+    let cantidad = convertirNumero(tr.querySelector('[data-field="cantidad"]')?.textContent);
+
+    if (!tienda) {
+      for (let i = idx - 1; i >= 0; i--) {
+        const val = limpiarTexto(filas[i].querySelector('[data-field="tienda"]')?.textContent);
+        if (val) { tienda = val; break; }
+      }
+    }
+    if (!bulto) {
+      for (let i = idx - 1; i >= 0; i--) {
+        const val = limpiarTexto(filas[i].querySelector('[data-field="bulto"]')?.textContent);
+        if (val) { bulto = val; break; }
+      }
+    }
+    if (cantidad <= 0 && cantidad !== null) cantidad = null;
+
+    return { tienda, bulto, ean, cantidad };
+  }
+
+  function guardarRespaldoLocal() {
+    const filas = Array.from(conteoBody.querySelectorAll("tr"));
+    const borrador = [];
+    let ultimaTienda = "";
+    let ultimoBulto = "";
+
+    filas.forEach((tr) => {
+      const tienda = limpiarTexto(tr.querySelector('[data-field="tienda"]')?.textContent);
+      const bulto = limpiarTexto(tr.querySelector('[data-field="bulto"]')?.textContent);
+      const ean = limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent);
+      const cantidad = convertirNumero(tr.querySelector('[data-field="cantidad"]')?.textContent);
+
+      if (tienda) ultimaTienda = tienda;
+      if (bulto) ultimoBulto = bulto;
+
+      if (!tienda && !bulto && !ean && cantidad === null) return;
+
+      borrador.push({
+        id: tr.dataset.id || null,
+        enVuelo: tr.dataset.enVuelo === "true",
+        syncPendiente: tr.dataset.syncPendiente === "true",
+        tienda,
+        bulto,
+        tiendaEfectiva: tienda || ultimaTienda,
+        bultoEfectivo: bulto || ultimoBulto,
+        ean,
+        cantidad
+      });
+    });
+
+    if (borrador.length > 0) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(borrador));
+    } else {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+
+    actualizarContadorPalletsUnicos();
+  }
+
+  async function sincronizarFila(tr) {
+    if (!tr || !tr.isConnected || guardandoManual || pestanaBloqueada) return;
+
+    if (tr._guardando) {
+      tr._pendienteReintento = true;
+      return;
+    }
+
+    const datos = extraerDatosFila(tr);
+
+    // PROTECCIÓN TOTAL: Nunca eliminar en Supabase si el EAN quedó vacío por accidente
+    if (!datos.ean) {
+      if (tr.dataset.id) {
+        tr.classList.add("fila-error-ean");
+        tr.classList.remove("fila-guardada", "fila-pendiente");
+        actualizarIndicador("⚠ Fila con EAN vacío (protegida en BD)", "#dc2626", "#fee2e2");
+      } else {
+        tr.classList.remove("fila-error-ean", "fila-pendiente");
+        delete tr.dataset.syncPendiente;
+        guardarRespaldoLocal();
+      }
+      return;
+    }
+
+    tr.classList.remove("fila-error-ean");
+    tr.classList.add("fila-pendiente");
+    tr._guardando = true;
+    tr._pendienteReintento = false;
+    guardadosActivos++;
+    actualizarIndicador("Guardando...", "#b45309", "#fef3c7");
+
+    try {
+      await asegurarLoteActual();
+      if (tr.dataset.id) {
+        const payloadUpdate = {
+          tienda: datos.tienda,
+          bulto: datos.bulto,
+          ean: datos.ean,
+          cantidad: datos.cantidad
+        };
+
+        if (typeof window.actualizarConteoItemVerificado === "function") {
+          const actualizado = await window.actualizarConteoItemVerificado(tr.dataset.id, payloadUpdate);
+          if (!actualizado) {
+            delete tr.dataset.id;
+            tr.dataset.enVuelo = "true";
+            guardarRespaldoLocal();
+            const recreado = await window.insertarConteoItemRetorno({
+              conteo_lote_id: loteActual.id,
+              client_id: cliente.id,
+              auditor_email: user.email,
+              ...payloadUpdate
+            });
+            if (recreado && recreado.id) tr.dataset.id = recreado.id;
+          }
+        } else {
+          await window.actualizarConteoItem(tr.dataset.id, payloadUpdate);
+        }
+      } else {
+        tr.dataset.enVuelo = "true";
+        guardarRespaldoLocal();
+        const creado = await window.insertarConteoItemRetorno({
+          conteo_lote_id: loteActual.id,
+          client_id: cliente.id,
+          auditor_email: user.email,
+          tienda: datos.tienda,
+          bulto: datos.bulto,
+          ean: datos.ean,
+          cantidad: datos.cantidad
+        });
+        if (creado && creado.id) {
+          if (!tr.isConnected) {
+            await window.eliminarConteoItem(creado.id);
+            guardarRespaldoLocal();
+            return;
+          }
+          tr.dataset.id = creado.id;
+        }
+      }
+
+      delete tr.dataset.enVuelo;
+      delete tr.dataset.syncPendiente;
+      tr.classList.remove("fila-pendiente", "fila-error-ean");
+      tr.classList.add("fila-guardada");
+      guardarRespaldoLocal();
+      actualizarIndicador("Guardado en nube ✓", "#16a34a", "#dcfce7");
+    } catch (error) {
+      console.error("Error guardando fila en Supabase:", error);
+      delete tr.dataset.enVuelo;
+      tr.dataset.syncPendiente = "true";
+      tr.classList.add("fila-pendiente");
+      guardarRespaldoLocal();
+      actualizarIndicador("Offline (Respaldo local activo)", "#dc2626", "#fee2e2");
+    } finally {
+      guardadosActivos--;
+      tr._guardando = false;
+      if (tr._pendienteReintento && !guardandoManual) {
+        await sincronizarFila(tr);
+      }
+    }
+  }
+
+  async function sincronizarMultiplesFilas(filas) {
+    if (!filas || !filas.length || guardandoManual || pestanaBloqueada) return;
+
+    const nuevas = [];
+    const existentes = [];
+
+    filas.forEach((tr) => {
+      if (!tr || !tr.isConnected || tr._guardando) return;
+      const datos = extraerDatosFila(tr);
+      if (!datos.ean) return;
+      if (tr.dataset.id) {
+        existentes.push(tr);
+      } else {
+        tr._guardando = true;
+        tr.dataset.enVuelo = "true";
+        tr.classList.add("fila-pendiente");
+        nuevas.push({ tr, datos });
+      }
+    });
+
+    if (nuevas.length > 0) {
+      guardarRespaldoLocal();
+      guardadosActivos++;
+      actualizarIndicador("Guardando bloque...", "#b45309", "#fef3c7");
+      try {
+        await asegurarLoteActual();
+        const chunkSize = 500;
+        for (let i = 0; i < nuevas.length; i += chunkSize) {
+          const loteChunk = nuevas.slice(i, i + chunkSize);
+          const payload = loteChunk.map(({ datos }) => ({
+            conteo_lote_id: loteActual.id,
+            client_id: cliente.id,
+            auditor_email: user.email,
+            tienda: datos.tienda,
+            bulto: datos.bulto,
+            ean: datos.ean,
+            cantidad: datos.cantidad
+          }));
+
+          const insertados = await window.insertarConteoItemRetorno(payload);
+          loteChunk.forEach(({ tr }, idx) => {
+            if (insertados && insertados[idx] && insertados[idx].id) {
+              tr.dataset.id = insertados[idx].id;
+              delete tr.dataset.enVuelo;
+              delete tr.dataset.syncPendiente;
+              tr.classList.remove("fila-pendiente");
+              tr.classList.add("fila-guardada");
+            }
+          });
+        }
+        guardarRespaldoLocal();
+        actualizarIndicador("Guardado en nube ✓", "#16a34a", "#dcfce7");
+      } catch (error) {
+        console.error("Error guardando pegado en Supabase:", error);
+        nuevas.forEach(({ tr }) => {
+          delete tr.dataset.enVuelo;
+          tr.dataset.syncPendiente = "true";
+          tr.classList.add("fila-pendiente");
+        });
+        guardarRespaldoLocal();
+        actualizarIndicador("Offline (Respaldo local activo)", "#dc2626", "#fee2e2");
+      } finally {
+        nuevas.forEach(({ tr }) => { tr._guardando = false; });
+        guardadosActivos--;
+      }
+    }
+
+    for (const tr of existentes) {
+      await sincronizarFila(tr);
+    }
+  }
+
+  async function sincronizarPendientes() {
+    if (guardandoManual || sincronizandoLote || pestanaBloqueada) return;
+    sincronizandoLote = true;
+    try {
+      const filasPendientes = Array.from(conteoBody.querySelectorAll("tr")).filter((tr) => {
+        if (tr._guardando) return false;
+        const ean = limpiarTexto(tr.querySelector('[data-field="ean"]')?.textContent);
+        return ean !== "" && (!tr.dataset.id || tr.dataset.syncPendiente === "true");
+      });
+      if (filasPendientes.length > 0) {
+        await sincronizarMultiplesFilas(filasPendientes);
+      }
+    } finally {
+      sincronizandoLote = false;
+    }
+  }
+
+  async function esperarGuardadosEnCurso() {
+    Array.from(conteoBody.querySelectorAll("tr")).forEach((tr) => {
+      if (tr._debounceTimer) clearTimeout(tr._debounceTimer);
+    });
+    let intentos = 0;
+    while ((guardadosActivos > 0 || sincronizandoLote) && intentos < 150) {
+      await esperar(100);
+      intentos++;
+    }
+    if (guardadosActivos > 0 || sincronizandoLote) {
+      throw new Error("Aún hay envíos automáticos en curso por red lenta. Espere unos segundos y vuelva a presionar Guardar.");
+    }
+  }
+
+  // Replicación visual inmediata de Tienda (si hubiera) y Pallet + guardado fila por fila
+  conteoBody.addEventListener("input", (e) => {
+    if (!e.target.hasAttribute("contenteditable") || pestanaBloqueada) return;
+    const tr = e.target.parentElement;
+    const campo = e.target.dataset.field;
+    autocompletarDesdeSuperiores(tr, campo);
+    tr.dataset.syncPendiente = "true";
+    tr.classList.add("fila-pendiente");
+    guardarRespaldoLocal();
+
+    clearTimeout(tr._debounceTimer);
+    tr._debounceTimer = setTimeout(() => sincronizarFila(tr), 400);
+  });
+
+  // Envío inmediato al salir de la celda
+  conteoBody.addEventListener("blur", (e) => {
+    if (!e.target || e.target.getAttribute("contenteditable") !== "true" || pestanaBloqueada) return;
+    const tr = e.target.parentElement;
+    clearTimeout(tr._debounceTimer);
+    if (tr.dataset.syncPendiente === "true" && !tr._guardando) {
+      sincronizarFila(tr);
+    }
+  }, true);
+
+  function autocompletarDesdeSuperiores(tr, campo) {
+    if (!tr) return;
+    if (campo !== "ean" && campo !== "bulto") return;
+
+    const filas = Array.from(conteoBody.querySelectorAll("tr"));
+    const idx = filas.indexOf(tr);
+    if (idx <= 0) return;
+
+    const tdTienda = tr.querySelector('[data-field="tienda"]');
+    const tdBulto = tr.querySelector('[data-field="bulto"]');
+    const tdEan = tr.querySelector('[data-field="ean"]');
+
+    const valTienda = limpiarTexto(tdTienda?.textContent);
+    const valBulto = limpiarTexto(tdBulto?.textContent);
+    const valEan = limpiarTexto(tdEan?.textContent);
+
+    // Caso 1: Se digita EAN -> replicar Tienda (si hubiera) y Pallet superiores si están vacíos
+    if (campo === "ean" && valEan !== "") {
+      if (!valTienda && tdTienda) {
+        for (let i = idx - 1; i >= 0; i--) {
+          const supTienda = limpiarTexto(filas[i].querySelector('[data-field="tienda"]')?.textContent);
+          if (supTienda) {
+            tdTienda.textContent = supTienda;
+            break;
+          }
+        }
+      }
+      if (!valBulto && tdBulto) {
+        for (let i = idx - 1; i >= 0; i--) {
+          const supBulto = limpiarTexto(filas[i].querySelector('[data-field="bulto"]')?.textContent);
+          if (supBulto) {
+            tdBulto.textContent = supBulto;
+            break;
+          }
+        }
+      }
+    }
+
+    // Caso 2: Se digita Pallet (bulto) -> replicar Tienda superior (si hubiera) si está vacía
+    if (campo === "bulto" && valBulto !== "") {
+      if (!valTienda && tdTienda) {
+        for (let i = idx - 1; i >= 0; i--) {
+          const supTienda = limpiarTexto(filas[i].querySelector('[data-field="tienda"]')?.textContent);
+          if (supTienda) {
+            tdTienda.textContent = supTienda;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Proteger cierre de pestaña si hay registros subiendo, pendientes offline o filas en alerta roja
+  window.addEventListener("beforeunload", (e) => {
+    guardarRespaldoLocal();
+    const hayPendientes =
+      guardadosActivos > 0 ||
+      sincronizandoLote ||
+      conteoBody.querySelector("tr.fila-pendiente, tr.fila-error-ean") !== null;
+
+    if (hayPendientes) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+
+  window.addEventListener("online", sincronizarPendientes);
+  window.addEventListener("pagehide", () => {
+    guardarRespaldoLocal();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      guardarRespaldoLocal();
+    } else if (document.visibilityState === "visible") {
+      sincronizarPendientes();
+    }
+  });
 });
