@@ -41,7 +41,9 @@ const cliente = JSON.parse(clienteRaw);
   const reporteBody = document.getElementById("reporteBody");
 
   let queryCargadoActual = false;
-  let reporteDescargado = false; // NUEVO: Candado de seguridad
+  let reporteDescargado = false; // Candado de seguridad: exige descargar antes de reiniciar
+  let procesandoEnCurso = false;
+  let reiniciandoEnCurso = false;
 
   const loadingOverlay = document.getElementById("loadingOverlay");
   const loadingTitle = document.getElementById("loadingTitle");
@@ -65,6 +67,7 @@ const cliente = JSON.parse(clienteRaw);
 
   const btnDescargar = document.getElementById("btnDescargar");
   const btnReiniciar = document.getElementById("btnReiniciar");
+  const btnEnVivo = document.getElementById("btnEnVivo");
 
   if (appModalOk) {
     appModalOk.addEventListener("click", () => {
@@ -92,92 +95,122 @@ configurarPermisos();
   await cargarReporte();
 
   btnProcesar.addEventListener("click", async () => {
-    if (btnProcesar.disabled) return;
+    if (btnProcesar.disabled || procesandoEnCurso || reiniciandoEnCurso) return;
 
+    procesandoEnCurso = true;
     try {
       btnProcesar.disabled = true;
       btnProcesar.textContent = "Procesando...";
+
+      // Conservamos comentarios previos por SKU para no perderlos al re-procesar
+      const comentariosPrevios = new Map();
+      reporteActualEnMemoria.forEach(prev => {
+        if (prev.comentario && prev.sku) {
+          comentariosPrevios.set(String(prev.sku).trim(), prev.comentario);
+        }
+      });
 
       mostrarLoading("Procesando auditoría", "Generando reporte del cliente...");
 
       const resultado = await window.procesarCliente(cliente.codigo);
       console.log("Resultado proceso:", resultado);
 
-actualizarLoading("Actualizando reporte...");
+      actualizarLoading("Actualizando reporte...");
 
       await cargarEstado();
       await cargarReporte();
 
+      // Restaurar comentarios previos si existían antes de re-procesar
+      if (comentariosPrevios.size > 0 && reporteActualEnMemoria.length > 0) {
+        const DB_URL = "https://nejbtfzioxmernkknkmv.supabase.co";
+        const DB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5lamJ0Znppb3htZXJua2tua212Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAyNzQ0NDUsImV4cCI6MjEwNTg1MDQ0NX0.UAGuqFHP8i-OK9pNEZSMgEGxcdPctZDM3TigMN_cxI8";
+        let huboRestaurados = false;
+
+        for (const r of reporteActualEnMemoria) {
+          const prevCom = comentariosPrevios.get(String(r.sku || "").trim());
+          if (prevCom && !r.comentario) {
+            r.comentario = prevCom;
+            huboRestaurados = true;
+            await fetch(`${DB_URL}/rest/v1/reporte_items?client_id=eq.${cliente.id}&nro=eq.${r.nro}`, {
+              method: "PATCH",
+              headers: {
+                "Content-Type": "application/json",
+                "apikey": DB_KEY,
+                "Authorization": `Bearer ${DB_KEY}`,
+                "Prefer": "return=minimal"
+              },
+              body: JSON.stringify({ comentario: prevCom })
+            });
+          }
+        }
+        if (huboRestaurados) renderizarReporteDinamico();
+      }
+
       actualizarLoading("Verificando códigos intrusos...");
-      
-      // 1. Lógica para detectar EANs Intrusos (Que se pintarán de rojo en Editar Datos)
+
       const dataConteo = await window.getConteoItems(cliente.id);
       const validEans = new Set();
       const limpiar = (str) => String(str || "").replace(/^0+/, "").trim();
-      
+      const esCodigoValido = (v) => v && v !== "AGREGAR EN BD" && v !== "-";
+
       reporteActualEnMemoria.forEach(r => {
-        if(r.ean_13) validEans.add(limpiar(r.ean_13));
-        if(r.inner_code) validEans.add(limpiar(r.inner_code));
-        if(r.ean_14) validEans.add(limpiar(r.ean_14));
-        if(r.sku) validEans.add(limpiar(r.sku));
+        [r.ean_13, r.inner_code, r.ean_14, r.sku].forEach(cod => {
+          const cLimpio = limpiar(cod);
+          if (esCodigoValido(cLimpio)) validEans.add(cLimpio);
+        });
       });
 
       let intrusosDetectados = 0;
       dataConteo.forEach(c => {
         const eanLimpio = limpiar(c.ean);
         if (eanLimpio && validEans.size > 0 && !validEans.has(eanLimpio)) {
-          intrusosDetectados++; // Suma 1 por cada código huérfano escaneado
+          intrusosDetectados++;
         }
       });
 
-      // 2. Validar si también hay sobrantes matemáticos (Diferencia > 0)
       let sobrantesEnReporte = reporteActualEnMemoria.filter(r => calcularDiferenciaMatematica(r) > 0).length;
       let totalAlertas = intrusosDetectados + sobrantesEnReporte;
 
+      reporteDescargado = false;
+      localStorage.setItem(`reporteRegular_${cliente.id}`, JSON.stringify(reporteActualEnMemoria));
       ocultarLoading();
 
-      // --- INICIO NUEVO CÓDIGO (PROCESAR) ---
       if (typeof window.registrarLog === "function") {
         await window.registrarLog(`CLIENTE_${cliente.id}`, 'PROCESAR', user?.nombre || user?.email || 'Desconocido');
         if (rol === "SUPERADMIN") cargarLogsCliente();
       }
-      // --- FIN NUEVO CÓDIGO ---
 
-      // 3. VENTANA EMERGENTE DINÁMICA
       if (totalAlertas > 0) {
         mostrarModal(
-          "Atención: Revisión Sugerida", 
-          `El cruce finalizó, pero se detectaron ${intrusosDetectados} códigos intrusos (no existen en el query) y ${sobrantesEnReporte} sobrantes. Ve a "Editar Datos" para revisarlos.`, 
-          "error" // Lo muestra en rojo/naranja
+          "Atención: Revisión Sugerida",
+          `El cruce finalizó (${dataConteo.length} registros de conteo consolidados), pero se detectaron ${intrusosDetectados} códigos intrusos (no existen en el query) y ${sobrantesEnReporte} sobrantes. Ve a "Editar Datos" para revisarlos.`,
+          "error"
         );
       } else {
         mostrarModal(
           "Proceso terminado",
-          "El reporte fue cruzado matemáticamente con éxito sin detectar sobrantes.",
-          "success" // Lo muestra en verde
+          `El reporte fue cruzado matemáticamente con éxito (${dataConteo.length} registros de conteo consolidados) sin detectar sobrantes ni intrusos.`,
+          "success"
         );
       }
-
     } catch (error) {
       console.error("Error procesando cliente:", error);
-
       ocultarLoading();
-
       mostrarModal(
         "No se pudo procesar",
         error.message || "Ocurrió un error durante el procesamiento.",
         "error"
       );
-
     } finally {
+      procesandoEnCurso = false;
       btnProcesar.textContent = "Procesar";
       await cargarEstado();
     }
   });
+// --- BOTÓN REINICIAR (CON CANDADO DE SEGURIDAD Y LIMPIEZA VERIFICADA) ---
+  btnReiniciar.addEventListener("click", async () => {
+    if (reiniciandoEnCurso || procesandoEnCurso) return;
 
-// --- BOTÓN REINICIAR (RESET TOTAL) ---
-btnReiniciar.addEventListener("click", async () => {
-    // Validamos si hay un reporte generado y si NO lo han descargado
     if (reporteActualEnMemoria.length > 0 && !reporteDescargado) {
       mostrarModal("Descarga Requerida", "Por seguridad, debes hacer clic en 'DESCARGAR' para guardar el reporte final antes de reiniciar el ciclo.", "error");
       return;
@@ -185,53 +218,69 @@ btnReiniciar.addEventListener("click", async () => {
 
     const confirmar = await mostrarConfirmacion(
       "¿Reiniciar ciclo de auditoría?",
-      "ATENCIÓN: Esto eliminará permanentemente TODOS los datos de Query, Conteo y Reportes de este cliente en Supabase. El ciclo empezará desde cero. ¿Desea continuar?"
+      "ATENCIÓN: Esto eliminará permanentemente TODOS los datos de Query, Conteo y Reportes ÚNICAMENTE de este cliente en Supabase. El ciclo empezará desde cero. ¿Desea continuar?"
     );
 
     if (!confirmar) return;
 
+    reiniciandoEnCurso = true;
+    btnReiniciar.disabled = true;
+
     try {
-      mostrarLoading("Reiniciando", "Eliminando registros de Supabase...");
-      
+      mostrarLoading("Reiniciando", "Eliminando y verificando limpieza en Supabase...");
+
       await window.reiniciarCliente(cliente.id);
-      
-      // Limpiamos memoria
+
       reporteActualEnMemoria = [];
       queryCargadoActual = false;
-      
-// Recargamos vista
+      reporteDescargado = false;
+      localStorage.removeItem(`reporteRegular_${cliente.id}`);
+      sessionStorage.removeItem("autoProcesarClienteRegular");
+
       await cargarEstado();
       renderizarReporteDinamico();
-      
+
       ocultarLoading();
 
-      // --- INICIO NUEVO CÓDIGO (REINICIAR) ---
       if (typeof window.registrarLog === "function") {
         await window.registrarLog(`CLIENTE_${cliente.id}`, 'REINICIAR', user?.nombre || user?.email || 'Desconocido');
         if (rol === "SUPERADMIN") cargarLogsCliente();
       }
-      // --- FIN NUEVO CÓDIGO ---
 
       mostrarModal("Reinicio Completo", "Se ha limpiado toda la data del cliente.", "success");
     } catch (error) {
       console.error(error);
       ocultarLoading();
       mostrarModal("Error", "No se pudo reiniciar el cliente: " + error.message, "error");
+    } finally {
+      reiniciandoEnCurso = false;
+      btnReiniciar.disabled = false;
     }
   });
 
-  // --- BOTÓN DESCARGAR (EXCEL 3 HOJAS) ---
+  // --- BOTÓN DESCARGAR (EXCEL 3 HOJAS COMPLETO SIN OMISIÓN POR FILTROS) ---
   btnDescargar.addEventListener("click", async () => {
-    try {
-      mostrarLoading("Generando Excel", "Compilando hojas de Query, Conteo y Reporte...");
+    if (procesandoEnCurso || reiniciandoEnCurso) return;
 
-      // 1. Crear Libro de Excel
+    if (!reporteActualEnMemoria || reporteActualEnMemoria.length === 0) {
+      mostrarModal(
+        "Sin reporte procesado",
+        "Primero debes ejecutar 'PROCESAR' para generar el reporte antes de descargar.",
+        "error"
+      );
+      return;
+    }
+
+    btnDescargar.disabled = true;
+    try {
+      mostrarLoading("Generando Excel", "Compilando hojas completas de Query, Conteo y Reporte...");
+
       const wb = XLSX.utils.book_new();
 
-// 2. Hoja: QUERY
+      // 1. Hoja: QUERY
       const dataQuery = await window.getQueryItems(cliente.id);
       const wsQuery = XLSX.utils.json_to_sheet(dataQuery.map(q => ({
-        "SKU": String(q.sku || ""), // Forzado a Texto
+        "SKU": String(q.sku || ""),
         "Descripción": q.descripcion || "",
         "UM": q.um || "",
         "Cantidad": Number(q.cantidad) || 0,
@@ -239,43 +288,76 @@ btnReiniciar.addEventListener("click", async () => {
       })));
       XLSX.utils.book_append_sheet(wb, wsQuery, "QUERY");
 
-      // 3. Hoja: CONTEO
+      // 2. Hoja: CONTEO
       const dataConteo = await window.getConteoItems(cliente.id);
       const wsConteo = XLSX.utils.json_to_sheet(dataConteo.map(c => ({
         "Auditor": c.auditor_email || "",
         "Tienda": c.tienda || "",
-        "Pallet": String(c.bulto || ""), // Forzado a Texto
-        "EAN": String(c.ean || ""), // Forzado a Texto
+        "Pallet": String(c.bulto || ""),
+        "EAN": String(c.ean || ""),
         "Cantidad": Number(c.cantidad) || 0
       })));
       XLSX.utils.book_append_sheet(wb, wsConteo, "CONTEO");
 
-      // 4. Hoja: REPORTE (Se extrae directo de la tabla HTML dibujada)
-      const tablaHtml = document.querySelector(".tabla-scroll table");
-      const wsReporte = XLSX.utils.table_to_sheet(tablaHtml);
+      // 3. Hoja: REPORTE (100% de filas desde memoria, sin importar filtros activos en pantalla)
+      const filasExcelReporte = reporteActualEnMemoria.map(r => {
+        const valDif = calcularDiferenciaMatematica(r);
+        const valReal = Number(r.real) || 0;
+        const valPlan = valReal - valDif;
+        return {
+          "N°": r.nro || "",
+          "": String(r.columna_b || ""),
+          "SKU": String(r.sku || ""),
+          "Descripción": String(r.descripcion || ""),
+          "UM": String(r.um || ""),
+          "Cantidad": Number(r.cantidad) || 0,
+          "EAN13": String(r.ean_13 || ""),
+          "Valor E13": Number(r.valor_ean_13) || 1,
+          "Inner": String(r.inner_code || ""),
+          "Valor Inner": Number(r.valor_inner) || 1,
+          "EAN14": String(r.ean_14 || ""),
+          "Valor E14": Number(r.valor_ean_14) || 1,
+          "UM Min": String(r.um_min || "N1"),
+          "Plan": valPlan > 0 ? valPlan : "",
+          "Real": valReal > 0 ? valReal : "",
+          "Ubicación": String(r.ubicacion || ""),
+          "Diferencia": valDif,
+          "Comentario": String(r.comentario || ""),
+          "Comentario 2": String(r.comentario_2 || "")
+        };
+      });
+
+      const wsReporte = XLSX.utils.json_to_sheet(filasExcelReporte);
+      const colsTexto = [1, 2, 6, 8, 10, 15];
+      const rango = XLSX.utils.decode_range(wsReporte["!ref"] || "A1:S1");
+      for (let R = 1; R <= rango.e.r; R++) {
+        colsTexto.forEach(C => {
+          const addr = XLSX.utils.encode_cell({ r: R, c: C });
+          if (wsReporte[addr]) wsReporte[addr].t = "s";
+        });
+      }
       XLSX.utils.book_append_sheet(wb, wsReporte, "Reporte");
 
-      // 5. Generar Nombre del Archivo Dinámico
       const hoy = new Date();
       const dia = String(hoy.getDate()).padStart(2, '0');
       const mes = String(hoy.getMonth() + 1).padStart(2, '0');
       const nombreArchivo = `${dia}-${mes} Verificación de Picking Regular ${cliente.nombre}.xlsx`;
 
       XLSX.writeFile(wb, nombreArchivo);
-      reporteDescargado = true; // Liberamos el candado de Reiniciar
-      renderizarReporteDinamico(); // ¡NUEVO! Refresca la tabla para bloquear los comentarios al Auditor
+      reporteDescargado = true;
+      renderizarReporteDinamico();
       ocultarLoading();
 
-      // --- INICIO NUEVO CÓDIGO (DESCARGAR) ---
       if (typeof window.registrarLog === "function") {
         await window.registrarLog(`CLIENTE_${cliente.id}`, 'DESCARGAR', user?.nombre || user?.email || 'Desconocido');
         if (rol === "SUPERADMIN") cargarLogsCliente();
       }
-      // --- FIN NUEVO CÓDIGO ---
     } catch (error) {
       console.error(error);
       ocultarLoading();
       mostrarModal("Error", "No se pudo generar el Excel: " + error.message, "error");
+    } finally {
+      btnDescargar.disabled = false;
     }
   });
 
@@ -440,9 +522,30 @@ await cargarEstado();
     }
   });
 
-const btnIrEditarDatos = document.getElementById("btnIrEditarDatos");
+if (btnEnVivo) {
+    btnEnVivo.addEventListener("click", () => {
+      const nombreNorm = String(user?.nombre || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+
+      if (nombreNorm !== "celis carhuaricra, jean marco") {
+        mostrarModal("Acceso denegado", "Solo el supervisor autorizado puede ingresar al monitor en vivo.", "error");
+        return;
+      }
+      window.location.href = "./conteo-vivo-pre.html";
+    });
+  }
+
+  const btnIrEditarDatos = document.getElementById("btnIrEditarDatos");
   if (btnIrEditarDatos) {
     btnIrEditarDatos.addEventListener("click", () => {
+      if (!queryCargadoActual) {
+        mostrarModal("No permitido", "Debe cargar un QUERY antes de editar datos.", "error");
+        return;
+      }
       window.location.href = "./editar-datos.html";
     });
   }
@@ -482,6 +585,16 @@ function configurarPermisos() {
     if (btnReiniciar) btnReiniciar.style.display = "none";
     if (btnEditar) btnEditar.style.display = "none";
     if (btnForzar) btnForzar.style.display = "none";
+
+    if (btnEnVivo) {
+      const nombreNorm = String(user?.nombre || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+      btnEnVivo.style.display = (nombreNorm === "celis carhuaricra, jean marco") ? "inline-flex" : "none";
+    }
 
     // 2. Permisos SUPERADMIN (Acceso total a todo)
     if (rol === "SUPERADMIN") {
