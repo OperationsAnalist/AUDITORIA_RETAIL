@@ -85,6 +85,8 @@ const cliente = JSON.parse(clienteRaw);
 
 configurarPermisos();
 
+  configurarPermisos();
+
   // --- INICIALIZAR CAJA DE AUDITORÍA (PASO 3-A) ---
   if (rol === "SUPERADMIN" && auditTrailBox) {
     auditTrailBox.classList.remove("oculto");
@@ -92,7 +94,17 @@ configurarPermisos();
   }
 
   await cargarEstado();
-  await cargarReporte();
+
+  const autoProcesarRegId = sessionStorage.getItem("autoProcesarClienteRegular");
+  if (autoProcesarRegId && String(autoProcesarRegId) === String(cliente.id)) {
+    sessionStorage.removeItem("autoProcesarClienteRegular");
+    await cargarReporte();
+    if (btnProcesar && !btnProcesar.disabled) {
+      btnProcesar.click();
+    }
+  } else {
+    await cargarReporte();
+  }
 
   btnProcesar.addEventListener("click", async () => {
     if (btnProcesar.disabled || procesandoEnCurso || reiniciandoEnCurso) return;
