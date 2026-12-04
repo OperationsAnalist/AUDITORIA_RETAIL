@@ -33,11 +33,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   let conteoEliminados = []; 
   let guardandoConteoEnCurso = false;
   let redirigiendoTrasGuardar = false;
-  let validEansGlobal = new Set();      // Guardará los códigos EAN/SKU permitidos
-  let validLpnsGlobal = new Set();      // Guardará los LPN permitidos
-  let validPairsGlobal = new Set();     // Combinaciones LPN|EAN válidas en el Query/Reporte
-  let sobrantesPairsGlobal = new Set(); // Combinaciones LPN|EAN con sobrante real (Real > Plan)
-
+  let validEansGlobal = new Set();            // Guardará los códigos EAN/SKU permitidos
+  let validLpnsGlobal = new Set();            // Guardará los LPN permitidos
+  let validPairsGlobal = new Set();           // Combinaciones LPN|EAN válidas en el Query/Reporte
+  let sobrantesPairsGlobal = new Set();       // Combinaciones LPN|EAN con sobrante real (Predistribuido)
+  let sobrantesEansRegularGlobal = new Set(); // Códigos EAN/SKU con sobrante real (Regular: Real > Plan)
   function limpiarCeldaTexto(valor) {
     return String(valor ?? "").replace(/\u00A0/g, " ").replace(/\r?\n/g, " ").trim();
   }
@@ -128,31 +128,42 @@ document.addEventListener("DOMContentLoaded", async () => {
       validLpnsGlobal.clear();
       validPairsGlobal.clear();
       sobrantesPairsGlobal.clear();
+      sobrantesEansRegularGlobal.clear();
 
       const limpiar = (str) => String(str || "").replace(/^0+/, "").trim();
-      const esCodigoValido = (v) => v && v !== "AGREGAR EN BD";
+      const esCodigoValido = (v) => v && v !== "AGREGAR EN BD" && v !== "-";
 
       if (dR && dR.length > 0) {
         dR.forEach(r => {
-          const lpnLimpio = limpiar(r.columna_b);
           const esSobrante = (Number(r.real) || 0) > (Number(r.plan) || 0);
 
-          if (lpnLimpio) validLpnsGlobal.add(lpnLimpio);
+          if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
+            const lpnLimpio = limpiar(r.columna_b);
+            if (lpnLimpio) validLpnsGlobal.add(lpnLimpio);
 
-          [r.ean_13, r.inner_code, r.ean_14, r.sku].forEach(cod => {
-            const cLimpio = limpiar(cod);
-            if (esCodigoValido(cLimpio)) {
-              validEansGlobal.add(cLimpio);
-              if (lpnLimpio) {
-                const pairKey = `${lpnLimpio}|${cLimpio}`;
-                validPairsGlobal.add(pairKey);
-                if (esSobrante) sobrantesPairsGlobal.add(pairKey);
+            [r.ean_13, r.inner_code, r.ean_14, r.sku].forEach(cod => {
+              const cLimpio = limpiar(cod);
+              if (esCodigoValido(cLimpio)) {
+                validEansGlobal.add(cLimpio);
+                if (lpnLimpio) {
+                  const pairKey = `${lpnLimpio}|${cLimpio}`;
+                  validPairsGlobal.add(pairKey);
+                  if (esSobrante) sobrantesPairsGlobal.add(pairKey);
+                }
               }
-            }
-          });
+            });
+          } else {
+            // Flujo Regular (sin LPN)
+            [r.ean_13, r.inner_code, r.ean_14, r.sku].forEach(cod => {
+              const cLimpio = limpiar(cod);
+              if (esCodigoValido(cLimpio)) {
+                validEansGlobal.add(cLimpio);
+                if (esSobrante) sobrantesEansRegularGlobal.add(cLimpio);
+              }
+            });
+          }
         });
       }
-
       renderQuery(dataQuery);
       renderConteo(dataConteo);
     } catch (error) {
@@ -272,6 +283,13 @@ const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
         <td style="text-align:center;"><button class="btn-delete-row" style="color:#dc2626; font-weight:bold; background:transparent; border:none; cursor:pointer; font-size:16px;">✕</button></td>
       `;
     } else {
+      // Detectar sobrante real en Regular (Real > Plan) -> Violeta / Morado
+      if (sobrantesEansRegularGlobal.size > 0 && eanLimpio !== "" && sobrantesEansRegularGlobal.has(eanLimpio)) {
+        classCant = "celda-alerta-sobrante";
+        titleCant = "SOBRANTE: La cantidad contada supera el Plan del Query.";
+        if (!colorBordeFila) colorBordeFila = "#7c3aed";
+      }
+
       if (colorBordeFila) {
         tr.style.borderLeft = `4px solid ${colorBordeFila}`;
       }
@@ -281,24 +299,28 @@ const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
         <td contenteditable="true" data-field="tienda">${r.tienda || ''}</td>
         <td contenteditable="true" data-field="bulto">${r.bulto || ''}</td>
         <td contenteditable="true" data-field="ean" class="${classEan}" title="${titleEan}">${r.ean || ''}</td>
-        <td contenteditable="true" data-field="cantidad" class="col-number">${r.cantidad !== null && r.cantidad !== undefined ? r.cantidad : ''}</td>
+        <td contenteditable="true" data-field="cantidad" class="col-number ${classCant}" title="${titleCant}">${r.cantidad !== null && r.cantidad !== undefined ? r.cantidad : ''}</td>
         <td style="text-align:center;"><button class="btn-delete-row" style="color:#dc2626; font-weight:bold; background:transparent; border:none; cursor:pointer; font-size:16px;">✕</button></td>
       `;
     }
     
-    // Si editan el texto, marcamos la fila y replicamos Paleta/LPN si aplica (SOLO PREDISTRIBUIDO)
+    // Si editan el texto, marcamos la fila y replicamos datos superiores según flujo
     tr.addEventListener("input", (e) => {
       tr.classList.add("row-modified");
+      const campoEditado = e.target?.dataset?.field;
 
       if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
-        const campoEditado = e.target?.dataset?.field;
         if (campoEditado === "ean" || campoEditado === "tienda") {
           replicarPaletaYLpnPredistribuido(tr, campoEditado);
+        }
+      } else {
+        if (campoEditado === "ean" || campoEditado === "bulto") {
+          replicarTiendaYPalletRegular(tr, campoEditado);
         }
       }
     });
 
-    // Respaldo al salir de la celda EAN y evitar saltos de línea con Enter (SOLO PREDISTRIBUIDO)
+    // Respaldo al salir de la celda EAN y evitar saltos de línea con Enter
     if (cliente.tipo_flujo === "PREDISTRIBUIDO") {
       const celdaEan = tr.querySelector('[data-field="ean"]');
       if (celdaEan) {
@@ -316,6 +338,29 @@ const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
           tr.querySelector('[data-field="ean"]')?.focus();
         } else if (campo === "ean" || campo === "cantidad") {
           replicarPaletaYLpnPredistribuido(tr);
+          const siguienteFila = tr.nextElementSibling;
+          if (siguienteFila) {
+            siguienteFila.querySelector('[data-field="ean"]')?.focus();
+          }
+        }
+      });
+    } else {
+      const celdaEan = tr.querySelector('[data-field="ean"]');
+      if (celdaEan) {
+        celdaEan.addEventListener("blur", () => replicarTiendaYPalletRegular(tr, "ean"));
+      }
+
+      tr.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || !e.target || e.target.getAttribute("contenteditable") !== "true") return;
+        e.preventDefault();
+
+        const campo = e.target.dataset.field;
+        if (campo === "tienda") {
+          tr.querySelector('[data-field="bulto"]')?.focus();
+        } else if (campo === "bulto") {
+          tr.querySelector('[data-field="ean"]')?.focus();
+        } else if (campo === "ean" || campo === "cantidad") {
+          replicarTiendaYPalletRegular(tr, "ean");
           const siguienteFila = tr.nextElementSibling;
           if (siguienteFila) {
             siguienteFila.querySelector('[data-field="ean"]')?.focus();
@@ -378,6 +423,52 @@ const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
     }
     if (campoDisparador === "ean" && !limpiarCeldaTexto(tdTienda.textContent) && lpnActual) {
       tdTienda.textContent = lpnActual;
+      tr.classList.add("row-modified");
+    }
+  }
+
+  // --- REPLICAR TIENDA (SI HUBIERA) Y PALLET EN FILAS NUEVAS (SOLO REGULAR) ---
+  function replicarTiendaYPalletRegular(tr, campoDisparador = "ean") {
+    if (cliente.tipo_flujo === "PREDISTRIBUIDO") return;
+    if (!tr || tr.dataset.esNueva !== "true") return;
+
+    const tdTienda = tr.querySelector('[data-field="tienda"]'); // Tienda
+    const tdBulto = tr.querySelector('[data-field="bulto"]');   // Pallet
+    const tdEan = tr.querySelector('[data-field="ean"]');       // EAN
+
+    if (!tdTienda || !tdBulto || !tdEan) return;
+
+    const eanActual = limpiarCeldaTexto(tdEan.textContent);
+    const palletDigitado = limpiarCeldaTexto(tdBulto.textContent);
+    if (campoDisparador === "ean" && !eanActual) return;
+    if (campoDisparador === "bulto" && !palletDigitado) return;
+
+    let tiendaActual = limpiarCeldaTexto(tdTienda.textContent);
+    let palletActual = palletDigitado;
+
+    if (tiendaActual && (campoDisparador === "bulto" || palletActual)) return;
+
+    let filaAnterior = tr.previousElementSibling;
+    while (filaAnterior && (!tiendaActual || (campoDisparador === "ean" && !palletActual))) {
+      if (filaAnterior.style.display !== "none" && !filaAnterior.querySelector("td[colspan]")) {
+        if (!tiendaActual) {
+          const prevTienda = limpiarCeldaTexto(filaAnterior.querySelector('[data-field="tienda"]')?.textContent);
+          if (prevTienda) tiendaActual = prevTienda;
+        }
+        if (campoDisparador === "ean" && !palletActual) {
+          const prevPallet = limpiarCeldaTexto(filaAnterior.querySelector('[data-field="bulto"]')?.textContent);
+          if (prevPallet) palletActual = prevPallet;
+        }
+      }
+      filaAnterior = filaAnterior.previousElementSibling;
+    }
+
+    if (!limpiarCeldaTexto(tdTienda.textContent) && tiendaActual) {
+      tdTienda.textContent = tiendaActual;
+      tr.classList.add("row-modified");
+    }
+    if (campoDisparador === "ean" && !limpiarCeldaTexto(tdBulto.textContent) && palletActual) {
+      tdBulto.textContent = palletActual;
       tr.classList.add("row-modified");
     }
   }
@@ -502,6 +593,8 @@ const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
     for (const tr of todasModificadas) {
       if (cliente.tipo_flujo === "PREDISTRIBUIDO" && !tr.dataset.id) {
         replicarPaletaYLpnPredistribuido(tr, "ean");
+      } else if (cliente.tipo_flujo !== "PREDISTRIBUIDO" && !tr.dataset.id) {
+        replicarTiendaYPalletRegular(tr, "ean");
       }
 
       const tienda = limpiarCeldaTexto(tr.querySelector('[data-field="tienda"]')?.textContent);
@@ -638,9 +731,12 @@ const eanLimpio = String(r.ean || "").replace(/^0+/, "").trim();
         return;
       }
 
-      // FLUJO REGULAR
-      mostrarModal("Éxito", "Tus cambios de CONTEO se guardaron en la Nube.", "success");
-      await cargarDatos();
+      // --- FLUJO REGULAR: RETORNAR Y EJECUTAR PROCESAR AUTOMÁTICAMENTE ---
+      localStorage.removeItem(`reporteRegular_${cliente.id}`);
+      redirigiendoTrasGuardar = true;
+      sessionStorage.setItem("autoProcesarClienteRegular", String(cliente.id));
+      window.location.href = "./auditoria-cliente.html";
+      return;
     } catch (e) {
       mostrarModal("Error", "Error al guardar Conteo: " + e.message, "error");
     } finally {
