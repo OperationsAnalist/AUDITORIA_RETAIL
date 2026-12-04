@@ -89,6 +89,7 @@
       <!-- NUEVOS BOTONES -->
       <button id="btnDescargar" class="btn btn-descargar">Descargar</button>
       <button id="btnReiniciar" class="btn btn-peligro">Reiniciar</button>
+      <button id="btnEnVivo" class="btn" style="display: none; background: #dc2626; color: #ffffff; align-items: center; gap: 6px;">● EN VIVO</button>
       
       <input type="file" id="inputQueryExcel" accept=".xlsx,.xls,.xlsm,.xlsb,.csv" hidden>
     </section>
@@ -211,7 +212,7 @@
   </div>
 </div>
 
-  <script src="../js/api.js"></script>
+  <script src="../js/api.js?v=12"></script>
   <script src="../js/auth.js"></script>
   <script src="../PART/cabecera.js"></script>
   <script src="../PART/footer.js"></script>
@@ -220,6 +221,6 @@
   <script src="../LIB/xlsx.full.min.js"></script>
 
   <!-- Lógica de esta pantalla -->
-  <script src="./auditoria-cliente.js"></script>
+  <script src="./auditoria-cliente.js?v=6"></script>
 </body>
 </html>
