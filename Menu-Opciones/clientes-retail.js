@@ -36,6 +36,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   // --- LÓGICA DE CARGA DE CLIENTES ---
   await cargarClientes();
 
+  // Si el usuario vuelve con el botón "Atrás" del navegador, refresca los indicadores de QUERY
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      cargarClientes();
+    }
+  });
+
   async function cargarClientes() {
     mostrarLoading("Cargando clientes", "Consultando base de datos...");
     grid.innerHTML = "";
@@ -45,21 +52,39 @@ document.addEventListener("DOMContentLoaded", async () => {
         throw new Error("No existe window.getClientesRetail. Verifique js/api.js.");
       }
 
-      const clientes = await window.getClientesRetail();
+      const [clientes, estadosConQuery] = await Promise.all([
+        window.getClientesRetail(),
+        typeof window.getClientesConQueryCargado === "function"
+          ? window.getClientesConQueryCargado().catch((err) => {
+              console.warn("No se pudo verificar estado de QUERY:", err);
+              return [];
+            })
+          : Promise.resolve([])
+      ]);
 
       if (!clientes || clientes.length === 0) {
         grid.innerHTML = `<div class="estado-error" style="width: 100%; text-align: center; color: #64748b;">No hay clientes activos registrados.</div>`;
         return;
       }
 
+      const idsConQuery = new Set(
+        (estadosConQuery || [])
+          .filter((e) => e && e.query_cargado)
+          .map((e) => String(e.client_id))
+      );
+
       // Dibujar las tarjetas
       clientes.forEach((cliente) => {
         const card = document.createElement("article");
-        card.className = "cliente-card";
+        const tieneQuery = idsConQuery.has(String(cliente.id));
+        card.className = tieneQuery ? "cliente-card tiene-query" : "cliente-card";
 
         const logo = normalizarLogo(cliente.logo_url);
 
         card.innerHTML = `
+          <div class="cliente-status-slot">
+            ${tieneQuery ? `<span class="badge-query-ok"><span class="dot-query-ok"></span>QUERY CARGADO</span>` : ""}
+          </div>
           <div class="cliente-logo-box">
             <img class="cliente-logo" src="${logo}" alt="${cliente.nombre}">
           </div>
@@ -70,16 +95,14 @@ document.addEventListener("DOMContentLoaded", async () => {
         const img = card.querySelector("img");
         img.onerror = () => { img.src = "../IMG/logo.png"; };
 
-// LÓGICA DE CLIC EN LA TARJETA
+        // LÓGICA DE CLIC EN LA TARJETA
         card.addEventListener("click", () => {
-          // Si el nombre del cliente dice "PREDISTRIBUIDO", lo enviamos a esa pantalla
           if (cliente.nombre.toUpperCase().includes("PREDISTRIBUIDO")) {
-            cliente.tipo_flujo = "PREDISTRIBUIDO"; // Forzamos el flujo internamente
+            cliente.tipo_flujo = "PREDISTRIBUIDO";
             localStorage.setItem("clienteSeleccionado", JSON.stringify(cliente));
             window.location.href = "./auditoria-sodimac-pre.html";
           } else {
-            // Flujo normal para TODOS los demás (Promart, SP, Cencosud y Sodimac Regular)
-            cliente.tipo_flujo = "REGULAR"; // Forzamos el flujo regular internamente
+            cliente.tipo_flujo = "REGULAR";
             localStorage.setItem("clienteSeleccionado", JSON.stringify(cliente));
             window.location.href = "./auditoria-cliente.html";
           }
