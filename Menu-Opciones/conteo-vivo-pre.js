@@ -5,6 +5,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (!clienteRaw) return (window.location.href = "./clientes-retail.html");
 
   const cliente = JSON.parse(clienteRaw);
+  const esPredi = cliente.tipo_flujo === "PREDISTRIBUIDO";
+  const urlAuditoriaDestino = esPredi ? "./auditoria-sodimac-pre.html" : "./auditoria-cliente.html";
   const user = typeof window.getUser === "function" ? window.getUser() : null;
 
   // --- RESTRICCIÓN DE ACCESO EXCLUSIVO ---
@@ -19,12 +21,14 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   const AUTORIZADO_NOMBRE = "celis carhuaricra, jean marco";
   if (normalizarTexto(user?.nombre) !== AUTORIZADO_NOMBRE) {
-    window.location.href = "./auditoria-sodimac-pre.html";
+    window.location.href = urlAuditoriaDestino;
     return;
   }
 
   // ELEMENTOS DOM
   const clienteLogo = document.getElementById("clienteLogo");
+  const pillModuloVivo = document.getElementById("pillModuloVivo");
+  const lblKpiUnicos = document.getElementById("lblKpiUnicos");
   const subtituloVivo = document.getElementById("subtituloVivo");
   const kpiAuditores = document.getElementById("kpiAuditores");
   const kpiTotalLineas = document.getElementById("kpiTotalLineas");
@@ -36,6 +40,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   const chkAutoScroll = document.getElementById("chkAutoScroll");
   const loadingOverlay = document.getElementById("loadingOverlay");
 
+  if (!esPredi) {
+    if (pillModuloVivo) pillModuloVivo.textContent = "AUDITORIA RETAIL";
+    if (lblKpiUnicos) lblKpiUnicos.textContent = "PALLETS ÚNICOS";
+    if (filtroVivoInput) filtroVivoInput.placeholder = "🔍 Filtrar por auditor, Tienda, Pallet o EAN...";
+  }
   // CONFIGURACIÓN DE ACTIVIDAD EN VIVO (Si supera este tiempo sin registrar, pasa a OFFLINE)
   const TIEMPO_LIMITE_ONLINE_SEGUNDOS = 120; // 2 minutos
 
@@ -86,10 +95,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   if (btnVolverAuditoria) {
     btnVolverAuditoria.addEventListener("click", () => {
-      window.location.href = "./auditoria-sodimac-pre.html";
+      window.location.href = urlAuditoriaDestino;
     });
   }
-
   if (filtroVivoInput) {
     filtroVivoInput.addEventListener("input", aplicarFiltroVisual);
   }
@@ -247,16 +255,18 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   function renderizarBloquesAuditores(grupos, todosLosItems) {
-    // Actualizar KPIs globales
-    const lpnsGlobales = new Set();
+    // Actualizar KPIs globales (LPNs únicos en Predi / Pallets únicos en Regular)
+    const unicosGlobales = new Set();
     todosLosItems.forEach((it) => {
-      const lpn = String(it.tienda || "").trim().toUpperCase();
-      if (lpn) lpnsGlobales.add(lpn);
+      const claveUnica = esPredi
+        ? String(it.tienda || "").trim().toUpperCase()
+        : String(it.bulto || "").trim().toUpperCase();
+      if (claveUnica) unicosGlobales.add(claveUnica);
     });
 
     if (kpiAuditores) kpiAuditores.textContent = grupos.length;
     if (kpiTotalLineas) kpiTotalLineas.textContent = todosLosItems.length;
-    if (kpiLpnsUnicos) kpiLpnsUnicos.textContent = lpnsGlobales.size;
+    if (kpiLpnsUnicos) kpiLpnsUnicos.textContent = unicosGlobales.size;
 
     if (!grupos.length) {
       bloquesAuditoresContainer.innerHTML = `
@@ -273,6 +283,9 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (emptyBox) emptyBox.remove();
 
     const keysActivas = new Set();
+    const col2Header = esPredi ? "Paleta" : "Tienda";
+    const col3Header = esPredi ? "LPN" : "Pallet";
+    const etiquetaUnicos = esPredi ? "LPNs ÚNICOS" : "PALLETS ÚNICOS";
 
     grupos.forEach((grupo) => {
       const keyAuditor = grupo.email.toLowerCase();
@@ -297,7 +310,7 @@ document.addEventListener("DOMContentLoaded", async () => {
               </div>
               <div class="auditor-badges">
                 <span class="badge-auditor-stat stat-items">ITEMS = 0</span>
-                <span class="badge-auditor-stat stat-lpns">LPNs ÚNICOS = 0</span>
+                <span class="badge-auditor-stat stat-lpns">${etiquetaUnicos} = 0</span>
                 <span class="badge-estado-lote badge-estado-offline">● OFFLINE</span>
               </div>
             </div>
@@ -307,8 +320,8 @@ document.addEventListener("DOMContentLoaded", async () => {
               <thead>
                 <tr>
                   <th>ITEM</th>
-                  <th>Paleta</th>
-                  <th>LPN</th>
+                  <th>${col2Header}</th>
+                  <th>${col3Header}</th>
                   <th>EAN</th>
                   <th>Cantidad</th>
                 </tr>
@@ -325,15 +338,16 @@ document.addEventListener("DOMContentLoaded", async () => {
       blockEl.querySelector(".auditor-email").textContent = grupo.email;
       blockEl.querySelector(".val-ultimo-registro").textContent = formatearFechaHoraCorta(grupo.ultimoRegistroMs);
 
-      const lpnsAuditor = new Set();
+      const unicosAuditor = new Set();
       grupo.items.forEach((it) => {
-        const lpn = String(it.tienda || "").trim().toUpperCase();
-        if (lpn) lpnsAuditor.add(lpn);
+        const claveUnica = esPredi
+          ? String(it.tienda || "").trim().toUpperCase()
+          : String(it.bulto || "").trim().toUpperCase();
+        if (claveUnica) unicosAuditor.add(claveUnica);
       });
 
       blockEl.querySelector(".stat-items").textContent = `ITEMS = ${grupo.items.length}`;
-      blockEl.querySelector(".stat-lpns").textContent = `LPNs ÚNICOS = ${lpnsAuditor.size}`;
-
+      blockEl.querySelector(".stat-lpns").textContent = `${etiquetaUnicos} = ${unicosAuditor.size}`;
       const badgeEstado = blockEl.querySelector(".badge-estado-lote");
       if (grupo.estaOnline) {
         badgeEstado.className = "badge-estado-lote badge-estado-online";
@@ -352,8 +366,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         const rowId = String(item.id);
         idsActuales.add(rowId);
 
-        const paleta = String(item.bulto ?? "");
-        const lpn = String(item.tienda ?? "");
+        const col2Val = esPredi ? String(item.bulto ?? "") : String(item.tienda ?? "");
+        const col3Val = esPredi ? String(item.tienda ?? "") : String(item.bulto ?? "");
         const ean = String(item.ean ?? "");
         const cantidad = item.cantidad !== null && item.cantidad !== undefined ? String(item.cantidad) : "";
 
@@ -365,13 +379,13 @@ document.addEventListener("DOMContentLoaded", async () => {
           tr.dataset.rowId = rowId;
           tr.innerHTML = `
             <td class="col-item">${index + 1}</td>
-            <td data-col="bulto"></td>
-            <td data-col="tienda"></td>
+            <td data-col="col2"></td>
+            <td data-col="col3"></td>
             <td class="col-ean" data-col="ean"></td>
             <td class="col-cant" data-col="cantidad"></td>
           `;
-          tr.querySelector('[data-col="bulto"]').textContent = paleta;
-          tr.querySelector('[data-col="tienda"]').textContent = lpn;
+          tr.querySelector('[data-col="col2"]').textContent = col2Val;
+          tr.querySelector('[data-col="col3"]').textContent = col3Val;
           tr.querySelector('[data-col="ean"]').textContent = ean;
           tr.querySelector('[data-col="cantidad"]').textContent = cantidad;
 
@@ -385,8 +399,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         } else {
           tr.querySelector(".col-item").textContent = index + 1;
           const cambios = [
-            { col: "bulto", nuevo: paleta, viejo: previo?.bulto ?? "" },
-            { col: "tienda", nuevo: lpn, viejo: previo?.tienda ?? "" },
+            { col: "col2", nuevo: col2Val, viejo: previo?.col2Val ?? "" },
+            { col: "col3", nuevo: col3Val, viejo: previo?.col3Val ?? "" },
             { col: "ean", nuevo: ean, viejo: previo?.ean ?? "" },
             { col: "cantidad", nuevo: cantidad, viejo: previo?.cantidad ?? "" }
           ];
@@ -404,9 +418,8 @@ document.addEventListener("DOMContentLoaded", async () => {
           });
         }
 
-        snapshotFilasPrevias.set(rowId, { bulto: paleta, tienda: lpn, ean, cantidad });
+        snapshotFilasPrevias.set(rowId, { col2Val, col3Val, ean, cantidad });
       });
-
       // Remover filas eliminadas por el auditor
       Array.from(tbody.querySelectorAll("tr[data-row-id]")).forEach((trExistente) => {
         if (!idsActuales.has(trExistente.dataset.rowId)) {
